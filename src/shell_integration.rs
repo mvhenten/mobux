@@ -172,10 +172,12 @@ fi";
 // marker is a write of its own, and tmux forwards an envelope ahead of any
 // text it read along with it. Both markers make tmux draw that text first.
 //
-// C resets the scroll region between a cursor save and restore, which draws
-// the text and erases nothing. It leaves C on the command's last row, or
-// below whatever the user's own `fish_preexec` handlers printed; `;1` tells
-// the reader to accept it on any of those rows.
+// C sends a zero-width space (U+200B). At the start of a row tmux draws the
+// text and drops the space, so the screen, the scroll region and the saved
+// cursor stay as the user's own `fish_preexec` handlers left them. After a
+// handler's unfinished line the space stays on its last character, unseen. C
+// lands on the command's last row, or below what those handlers printed; `;1`
+// tells the reader to accept it on any of those rows.
 //
 // D and A need the prompt's own row. `\e[X` (erase one character) puts tmux's
 // cursor there too, on a line fish has just cleared. `$status` still holds
@@ -189,7 +191,7 @@ pub const FISH_SNIPPET: &str = "function __mobux_osc133_postexec --on-event fish
 end
 if test -n \"$TMUX\"
     function __mobux_osc133_preexec --on-event fish_preexec
-        printf '\\e7\\e[r\\e8\\ePtmux;\\e\\e]133;C;1\\a\\e\\\\'
+        printf '\\xe2\\x80\\x8b\\ePtmux;\\e\\e]133;C;1\\a\\e\\\\'
     end
     function __mobux_osc133_prompt --on-event fish_prompt
         printf '\\e[X\\ePtmux;\\e\\e]133;D;%s\\a\\e\\e]133;A\\a\\e\\\\' $status

@@ -251,7 +251,7 @@ test-smoke:
 # ahead of the critical path so CI's e2e job covers them.
 .PHONY: test-node
 test-node:
-	node --test --test-timeout=30000 test/terminal-text.test.mjs
+	node --test --test-timeout=30000 test/terminal-text.test.mjs test/osc133-attribution.test.mjs
 
 # The published crate must carry everything the binary embeds: the built
 # settings app and both terminal renderers. Needs `make web` (or npm ci) first.

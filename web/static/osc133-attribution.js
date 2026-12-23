@@ -57,15 +57,17 @@ const OSC_133_KIND_RE = /^\x1b\]133;([A-Za-z])/;
 // matches starting exactly at lastIndex.
 const CSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]/y;
 // Any OSC sequence (window title, OSC 133 of any kind, …), BEL- or
-// ST-terminated. Sticky, same reason.
-const OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/y;
+// ST-terminated. CAN, SUB and the C1 controls end one early, as they do in the
+// buffer's parser. Sticky, same reason.
+const OSC_RE = /\x1b\][^\x07\x18\x1a\x1b\x80-\x9f]*(?:\x07|\x1b\\)/y;
 // A charset designation, `ESC ( B`: tmux resets with one right after every
 // envelope it forwards, before it puts the cursor back. Its final byte is no
 // text. Sticky, same reason.
 const CHARSET_RE = /\x1b[ -/]+[0-~]/y;
 
 // An escape sequence of the kinds above that the text ends in the middle of.
-const PARTIAL_ESCAPE_RE = /\x1b(?:\[[0-?]*[ -/]*|[ -/]+|\][^\x07\x1b]*\x1b?)?$/;
+const PARTIAL_ESCAPE_RE =
+  /\x1b(?:\[[0-?]*[ -/]*|[ -/]+|\][^\x07\x18\x1a\x1b\x80-\x9f]*\x1b?)?$/;
 
 // Splits off an escape sequence cut short by the end of `text`: network
 // messages end anywhere, and half a sequence reads as text, or as no marker.
