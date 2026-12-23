@@ -1165,7 +1165,10 @@ test("soft keyboard: resizes-content contract keeps input bar and bottom rows vi
   });
 
   const marker = `MOBUX_167_${Math.floor(Math.random() * 1e9)}`;
-  await page.evaluate((m) => window.__mobuxView.send(`echo ${m}\r`), marker);
+  await page.evaluate(
+    (m) => window.__mobuxView.send(`seq 1 200\recho ${m}\r`),
+    marker,
+  );
   await expect
     .poll(() => visibleTerminalText(page), {
       timeout: 10000,
@@ -1178,21 +1181,42 @@ test("soft keyboard: resizes-content contract keeps input bar and bottom rows vi
   // viewport (innerHeight shrinks, dvh shrinks, window resize fires).
   const { width } = page.viewportSize();
   const KEYBOARD_UP_HEIGHT = 445;
-  const displayScrollback = () =>
-    page.evaluate(() => {
-      const t = window.__mobuxView.test;
-      const out = [];
-      for (let y = 0; y < t.bufferLength() - t.rows(); y++)
-        out.push(t.lineText(y));
-      return out;
-    });
-  const scrollbackBefore = await displayScrollback();
+  // rows() changes with the buffer, bufferLength() once the display has drawn
+  // it: in between, screen rows count as scrollback. So wait until the display
+  // draws exactly the history held (every line here fits one row).
+  const displayScrollback = async (moreThan) => {
+    let rows;
+    await expect
+      .poll(
+        async () => {
+          const read = await page.evaluate(() => {
+            const t = window.__mobuxView.test;
+            const rows = [];
+            for (let y = 0; y < t.bufferLength() - t.rows(); y++)
+              rows.push(t.lineText(y));
+            return { rows, held: t.historyRowCount() };
+          });
+          rows = read.rows;
+          return read.held > moreThan && rows.length === read.held;
+        },
+        {
+          message: `the display must draw a history of more than ${moreThan} rows`,
+          timeout: 10000,
+        },
+      )
+      .toBe(true);
+    return rows;
+  };
+  const scrollbackBefore = await displayScrollback(100);
   const redrawsBefore = await page.evaluate(() =>
     window.__mobuxView.test.fullRedrawCount(),
   );
   await page.setViewportSize({ width, height: KEYBOARD_UP_HEIGHT });
 
-  // Let the reflow + PTY resize round-trip land, then read the geometry.
+  // The shorter pane pushes its top rows into tmux's history, so a longer
+  // drawn history means the reflow + PTY resize round-trip has landed.
+  const scrollbackAfter = await displayScrollback(scrollbackBefore.length);
+
   const geometry = () =>
     page.evaluate((m) => {
       const within = (rect, limit) =>
@@ -1270,7 +1294,6 @@ test("soft keyboard: resizes-content contract keeps input bar and bottom rows vi
       "a keyboard opening must not redraw history",
     ).toBe(redrawsBefore);
   }
-  const scrollbackAfter = await displayScrollback();
   expect(
     scrollbackAfter.slice(0, scrollbackBefore.length),
     "a keyboard opening must leave the display scrollback in place",
