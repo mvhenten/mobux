@@ -197,7 +197,9 @@ smoke-start: build
 	@mkdir -p $(MOBUX_SMOKE_DATA)/home
 	@# The tests create and kill sessions on this server; with exit-empty on,
 	@# killing the last one would take the server down under the next test.
-	@env -u TMUX -u TMUX_PANE HOME=$(MOBUX_SMOKE_DATA)/home HISTFILE=/dev/null \
+	@# Without the XDG variables fish keeps to that HOME as well.
+	@env -u TMUX -u TMUX_PANE -u XDG_CONFIG_HOME -u XDG_DATA_HOME \
+		HOME=$(MOBUX_SMOKE_DATA)/home HISTFILE=/dev/null \
 		tmux -L $(MOBUX_SMOKE_TMUX) start-server \; set-option -s exit-empty off
 	@nohup env MOBUX_DATA_DIR=$(MOBUX_SMOKE_DATA) MOBUX_TLS=0 \
 		MOBUX_CONFIG_DIR=$(MOBUX_SMOKE_DATA)/home/.config/mobux \
@@ -229,8 +231,7 @@ smoke-logs:
 smoke-status:
 	@if [ -n "$(SMOKE_PID)" ]; then echo "smoke running (pid $(SMOKE_PID)) on port $(MOBUX_SMOKE_PORT)"; else echo "smoke not running"; fi
 
-test:
-	MOBUX_USER=$(MOBUX_USER) MOBUX_PASS=$(MOBUX_PIN) npx playwright test
+test: test-e2e
 
 # Run the playwright suite against an isolated smoke instance instead of
 # the long-running `make start` server. Always tears down on exit so a

@@ -170,11 +170,16 @@ fi";
 
 // Fish snippet. Fish has no PS0/PS1 to embed markers in, only events, so each
 // marker is a write of its own, and tmux forwards an envelope ahead of any
-// text it read along with it: C overtook the command echo and D the last
-// lines of output. `\e[X` (erase one character, on a line fish has just
-// started or cleared) makes tmux flush that text first, so each marker lands
-// where fish wrote it. `$status` still holds the command's exit code at the
-// prompt, so D rides A's envelope there, on the prompt's row.
+// text it read along with it. Both markers make tmux draw that text first.
+//
+// C resets the scroll region between a cursor save and restore, which draws
+// the text and erases nothing. It leaves C on the command's last row, or
+// below whatever the user's own `fish_preexec` handlers printed; `;1` tells
+// the reader to accept it on any of those rows.
+//
+// D and A need the prompt's own row. `\e[X` (erase one character) puts tmux's
+// cursor there too, on a line fish has just cleared. `$status` still holds
+// the command's exit code at the prompt.
 //
 // `fish_postexec` also emits D bare. tmux does not forward that one; it ends
 // the output in the session history, which reads the pane itself, before fish
@@ -184,7 +189,7 @@ pub const FISH_SNIPPET: &str = "function __mobux_osc133_postexec --on-event fish
 end
 if test -n \"$TMUX\"
     function __mobux_osc133_preexec --on-event fish_preexec
-        printf '\\e[X\\ePtmux;\\e\\e]133;C\\a\\e\\\\'
+        printf '\\e7\\e[r\\e8\\ePtmux;\\e\\e]133;C;1\\a\\e\\\\'
     end
     function __mobux_osc133_prompt --on-event fish_prompt
         printf '\\e[X\\ePtmux;\\e\\e]133;D;%s\\a\\e\\e]133;A\\a\\e\\\\' $status

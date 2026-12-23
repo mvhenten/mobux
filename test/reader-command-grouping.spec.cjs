@@ -22,8 +22,16 @@ const { resolveFishCommand } = require("./lib/fish.cjs");
 
 const tmux = createTmuxRunner(SMOKE_TMUX_SOCKET);
 const SANDBOX_HOME = process.env.MOBUX_TEST_HOME || "/tmp/mobux-smoke/home";
-const SHELL_ENV = `-e HISTFILE=/dev/null -e HOME=${SANDBOX_HOME}`;
+// GitHub's runners set XDG_CONFIG_HOME, and so may a developer's own shell;
+// fish would follow it out of the sandbox.
+const SHELL_ENV =
+  `-e HISTFILE=/dev/null -e HOME=${SANDBOX_HOME} ` +
+  `-e XDG_CONFIG_HOME=${SANDBOX_HOME}/.config ` +
+  `-e XDG_DATA_HOME=${SANDBOX_HOME}/.local/share`;
 const PROMPT = "mobuxtest: ";
+// Has a block of its own only when a resize made the shell redraw the first
+// prompt, so the tests leave it out.
+const WARM_UP = "true";
 
 const BASE = process.env.MOBUX_URL || "https://localhost:5151";
 const APP = `${BASE}/app`;
@@ -186,10 +194,12 @@ test("reader: falls back to heuristic blocks when OSC 133 is not installed", asy
 
 // Runs `body` against the reader over a real shell with the snippet
 // installed, in a real tmux session. `body` gets `run(command)`, which types
-// a command into the pane, and `commands()`, the reader's command blocks.
+// a command into the pane, and `state()`: the reader's command blocks, and
+// the D and A markers the engine put on the open prompt's row. `rcAfter` goes
+// into the rc file below the snippet.
 async function withShellSession(
   page,
-  { shell, rcPath, seedRc, shellCommand },
+  { shell, rcPath, seedRc, rcAfter = "", shellCommand },
   body,
 ) {
   const session = `grouping-${shell}-${process.pid}-${Date.now()}`;
@@ -205,6 +215,7 @@ async function withShellSession(
   fs.mkdirSync(path.dirname(rcPath), { recursive: true });
   fs.writeFileSync(rcPath, seedRc);
   await integration("install");
+  fs.appendFileSync(rcPath, rcAfter);
   tmux(`new-session -d -s ${session} ${SHELL_ENV} ${shellCommand}`);
   const promptDrawn = (n) =>
     expect
@@ -222,10 +233,11 @@ async function withShellSession(
     await page.evaluate(() => window.__mobuxView.swap("reader"));
 
     const run = (command) => tmux(`send-keys -t ${session} '${command}' Enter`);
-    const commands = () =>
-      page.evaluate(() => {
-        window.__mobuxView.test.readerForceRender();
-        return Array.from(
+    const state = () =>
+      page.evaluate((warmUp) => {
+        const { test } = window.__mobuxView;
+        test.readerForceRender();
+        const commands = Array.from(
           document.querySelectorAll("#reader .rb-command"),
           (el) => ({
             // Without the speak button's glyph.
@@ -240,13 +252,25 @@ async function withShellSession(
             status: el.querySelector(".rb-command-status")?.textContent.trim(),
           }),
         );
-      });
+        const prompt = test
+          .documentSnapshot()
+          .lines.findLast((l) => l.text.trim());
+        const join = (prompt.osc || "")
+          .split("|")
+          .filter((m) => /^[AD]/.test(m))
+          .join("|");
+        return {
+          commands: commands.filter((c) => c.command !== warmUp),
+          join,
+        };
+      }, PROMPT + WARM_UP);
 
     // The first prompt drew before the browser attached, so its marker is
     // lost; this gets the shell to one that has it.
-    run("true");
+    run(WARM_UP);
     await promptDrawn(2);
-    await body({ run, commands });
+    await expect.poll(async () => (await state()).join).toBe("D;0|A");
+    await body({ run, state });
   } finally {
     tmux(`kill-session -t ${session}`);
     await integration("uninstall");
@@ -261,27 +285,36 @@ test("reader: real tmux+fish renders one block per command with its output and e
     {
       shell: "fish",
       rcPath: `${SANDBOX_HOME}/.config/fish/config.fish`,
-      seedRc: `function fish_prompt; echo -n "${PROMPT}"; end\nfunction fish_greeting; end\n`,
+      // The user's own hook prints ahead of one of the commands.
+      seedRc: `function fish_prompt; echo -n "${PROMPT}"; end
+function fish_greeting; end
+function announce --on-event fish_preexec
+    test "$argv" = "echo hello"; and echo starting
+end
+`,
       shellCommand: resolveFishCommand(),
     },
-    async ({ run, commands }) => {
-      const expected = [];
-      for (const [command, output, status] of [
-        ["echo hello", ["hello"], "✓"],
-        ["false", [], "✗ 1"],
-        ["seq 3", ["1", "2", "3"], "✓"],
+    async ({ run, state }) => {
+      const commands = [];
+      for (const [command, output, code] of [
+        ["echo hello", ["starting", "hello"], 0],
+        ["false", [], 1],
+        ["seq 3", ["1", "2", "3"], 0],
       ]) {
         run(command);
-        expected.push({ command: PROMPT + command, output, status });
-        await expect.poll(commands, { timeout: 8000 }).toEqual(expected);
+        const status = code === 0 ? "✓" : `✗ ${code}`;
+        commands.push({ command: PROMPT + command, output, status });
+        await expect
+          .poll(state, { timeout: 8000 })
+          .toEqual({ commands, join: `D;${code}|A` });
       }
     },
   );
 });
 
 // tmux forwards bash's markers ahead of text it read along with them, which
-// leaves many a command ungrouped or grouped with the next, so the command
-// runs until one shows its chip. A broken join never shows one.
+// leaves many a command ungrouped. `\e[X` in front of the snippet's markers
+// makes tmux draw that text first, so this run has no race to lose.
 test("reader: real tmux+bash shows a failed command's exit status", async ({
   page,
 }) => {
@@ -291,18 +324,47 @@ test("reader: real tmux+bash shows a failed command's exit status", async ({
       shell: "bash",
       rcPath: `${SANDBOX_HOME}/.bashrc`,
       seedRc: `PS1='${PROMPT}'\n`,
+      rcAfter: `PS0='\\e[X'"$PS0"\nPS1='\\[\\e[X\\]'"$PS1"\n`,
       shellCommand: "bash",
     },
-    async ({ run, commands }) => {
-      await expect(async () => {
-        run("false");
-        await expect.poll(commands, { timeout: 300 }).toContainEqual(
-          expect.objectContaining({
-            command: `${PROMPT}false`,
-            status: "✗ 1",
-          }),
-        );
-      }).toPass({ timeout: 20000, intervals: [100] });
+    async ({ run, state }) => {
+      run("false");
+      await expect.poll(state, { timeout: 8000 }).toEqual({
+        commands: [{ command: `${PROMPT}false`, output: [], status: "✗ 1" }],
+        join: "D;1|A",
+      });
     },
   );
+});
+
+// tmux's bytes for a prompt, cut in two at every place a network message
+// could end: the markers, the charset reset, then the cursor going home and
+// back to the prompt's row.
+test("engine: a prompt's D and A stay on its row wherever its message is split", async ({
+  page,
+}) => {
+  const session = `grouping-split-${process.pid}-${Date.now()}`;
+  tmux(`new-session -d -s ${session} ${SHELL_ENV} "bash --norc --noprofile"`);
+  try {
+    await page.goto(`${APP}#/s/${session}`, { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() => window.__mobuxView?.test?.wsReady());
+    const wrong = await page.evaluate(async () => {
+      const { test } = window.__mobuxView;
+      const bytes = "\x1b]133;D;1\x07\x1b]133;A\x1b\\\x1b(B\x1b[m\x1b[1;1H";
+      await test.inject("\x1b[2J");
+      const cuts = Array.from({ length: bytes.length - 1 }, (_, i) => i + 1);
+      for (const cut of cuts) {
+        const row = `\x1b[${cut + 1};1H`;
+        await test.writeData(row + bytes.slice(0, cut));
+        await test.writeData(bytes.slice(cut));
+        await test.writeData(`${row}prompt ${cut}:`);
+      }
+      const { lines } = test.documentSnapshot();
+      const osc = (cut) => lines.find((l) => l.text === `prompt ${cut}:`)?.osc;
+      return cuts.filter((cut) => osc(cut) !== "D;1|A");
+    });
+    expect(wrong).toEqual([]);
+  } finally {
+    tmux(`kill-session -t ${session}`);
+  }
 });

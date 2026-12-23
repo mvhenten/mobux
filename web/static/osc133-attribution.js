@@ -64,6 +64,18 @@ const OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/y;
 // text. Sticky, same reason.
 const CHARSET_RE = /\x1b[ -/]+[0-~]/y;
 
+// An escape sequence of the kinds above that the text ends in the middle of.
+const PARTIAL_ESCAPE_RE = /\x1b(?:\[[0-?]*[ -/]*|[ -/]+|\][^\x07\x1b]*\x1b?)?$/;
+
+// Splits off an escape sequence cut short by the end of `text`: network
+// messages end anywhere, and half a sequence reads as text, or as no marker.
+// The caller puts `partial` in front of the next message.
+export function splitPartialEscape(text) {
+  const at = text.search(PARTIAL_ESCAPE_RE);
+  if (at === -1) return { whole: text, partial: "" };
+  return { whole: text.slice(0, at), partial: text.slice(at) };
+}
+
 function isSkippableControl(code) {
   // BEL, BS, NUL, SO, SI, VT, FF — control bytes that don't print a glyph
   // and don't change row. \r and \n are handled separately (they DO change
@@ -82,9 +94,7 @@ function isSkippableControl(code) {
 
 // Find the first OSC 133;A sequence at or after `fromIndex`. Returns the
 // string index immediately after its terminator, or -1 if none is found in
-// the data available so far (a marker split across two WS messages is
-// handled by simply not finding it here yet — the caller re-scans the next
-// chunk fresh).
+// the data available so far.
 export function findOsc133AEnd(str, fromIndex = 0) {
   OSC_133_A_RE.lastIndex = fromIndex;
   const m = OSC_133_A_RE.exec(str);
@@ -136,9 +146,13 @@ export function scanForNextAAndCandidate(text, start) {
         // already-good candidate, which matters when a marker rides the
         // exact same write as its own following B, C, or D (no tmux
         // reordering involved at all, so nothing DOES arrive out of
-        // order).
-        if (kindMatch && candidateEnd !== start) {
-          return { candidateEnd, nextAEnd: -1 };
+        // order). Text that runs right up to the marker, with no newline
+        // in between, is a candidate as well.
+        if (kindMatch && (sawVisible || candidateEnd !== start)) {
+          return {
+            candidateEnd: candidateEnd !== start ? candidateEnd : i,
+            nextAEnd: -1,
+          };
         }
         i += osc[0].length;
         continue;
@@ -147,16 +161,6 @@ export function scanForNextAAndCandidate(text, start) {
       if (CHARSET_RE.test(text)) {
         i = CHARSET_RE.lastIndex;
         continue;
-      }
-      // An introduced-but-not-yet-terminated CSI/OSC, or a lone ESC at the
-      // very end of the data — nothing more can be learned from this chunk
-      // past this point. Stop here; the caller retries once more data
-      // arrives, folding these last couple of bytes back in as ordinary
-      // text (a marker's own introducer never legitimately looks like
-      // this, so misreading it as text on a future retry is harmless).
-      const next = text[i + 1];
-      if (next === "[" || next === "]") {
-        return { candidateEnd, nextAEnd: -1 };
       }
       i += i + 1 < len ? 2 : 1;
       continue;

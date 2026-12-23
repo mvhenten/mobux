@@ -60,6 +60,7 @@ import { createMarkerBook } from "./terminal-markers.js";
 import { displayLength, rowsFromBottom } from "./terminal-text.js";
 import {
   findOsc133AEnd,
+  splitPartialEscape,
   scanForNextAAndCandidate,
 } from "./osc133-attribution.js";
 
@@ -197,6 +198,7 @@ export class TerminalEngine extends EventTarget {
     // Serializes _ingestPtyData calls — see that method's doc comment.
     this._ingestChain = Promise.resolve();
     this._ingestQueued = [];
+    this._ingestPartial = "";
     this._ingestNext = null;
     // Wheel notches wait for the next frame and go to tmux as one message.
     this._wheelQueued = "";
@@ -516,15 +518,19 @@ export class TerminalEngine extends EventTarget {
   }
 
   // Chunks that arrive while one is being parsed are parsed together next,
-  // and the display is drawn on the next frame rather than per chunk.
+  // and the display is drawn on the next frame rather than per chunk. An
+  // escape sequence cut short at the end waits for its other half.
   _ingestPtyData(raw) {
     this._ingestQueued.push(oscInputToString(raw));
     if (this._ingestNext) return this._ingestNext;
     const step = async () => {
       this._ingestNext = null;
-      const text = this._ingestQueued.join("");
+      const { whole, partial } = splitPartialEscape(
+        this._ingestPartial + this._ingestQueued.join(""),
+      );
       this._ingestQueued = [];
-      await this._consumeChunk(text);
+      this._ingestPartial = partial;
+      await this._consumeChunk(whole);
       this.view.flush();
     };
     this._ingestNext = this._ingestChain = this._ingestChain.then(step, step);
