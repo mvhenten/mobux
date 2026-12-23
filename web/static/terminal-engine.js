@@ -146,8 +146,6 @@ export class TerminalEngine extends EventTarget {
     this.activeIndex = 0;
     this._panesAsked = 0;
     this._panesApplied = 0;
-    // The tmux session the current socket is attached to, see sessionStamp.
-    this._attachedTo = null;
     // The panes answer describes the active pane's screen only when it was
     // asked after the last window switch settled.
     this._paneScreenFrom = 0;
@@ -294,7 +292,6 @@ export class TerminalEngine extends EventTarget {
       wsUrl(`ws/${encodeURIComponent(this.session)}${this._wsQuery()}`),
     );
     this.ws = ws;
-    this._attachedTo = null;
     this.ws.binaryType = "arraybuffer";
     this.ws.onopen = () => {
       // A clean open resets the backoff window.
@@ -717,22 +714,6 @@ export class TerminalEngine extends EventTarget {
   }
 
   // ── Panes (= tmux windows) ────────────────────────────────────────
-  // Tells this tmux session apart from a later one with the same name, as last
-  // seen.
-  get sessionStamp() {
-    return this.panes[0]?.tmuxSession || "";
-  }
-
-  // Brings sessionStamp up to date. False when nothing typed now would arrive:
-  // not connected, or the session is gone.
-  async confirmSession() {
-    const asked = this._panesAsked + 1;
-    await this.refreshPanes();
-    return (
-      this._panesApplied >= asked && this.ws?.readyState === WebSocket.OPEN
-    );
-  }
-
   async refreshPanes() {
     const asked = ++this._panesAsked;
     const askedAt = performance.now();
@@ -741,17 +722,12 @@ export class TerminalEngine extends EventTarget {
         u(
           `api/sessions/${encodeURIComponent(this.session)}/panes${this._nodeQuery()}`,
         ),
-        { signal: AbortSignal.timeout(10000) },
       );
       if (!res.ok) return;
       const panes = await res.json();
       if (asked < this._panesApplied) return;
       this._panesApplied = asked;
       this.panes = panes;
-      // The server leaves the socket open when its session ends. Another one
-      // has the name now: reconnect to attach to that.
-      this._attachedTo ??= this.sessionStamp;
-      if (this._attachedTo !== this.sessionStamp) this.ws?.close();
       if (askedAt >= this._paneScreenFrom) this._paneScreenKnown = true;
       this.activeIndex = this.panes.findIndex((p) => p.active);
       if (this.activeIndex < 0) this.activeIndex = 0;

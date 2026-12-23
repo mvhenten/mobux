@@ -805,6 +805,7 @@ pub struct Pane {
     pub status_lines: u16,
     pub status_position: String,
     /// Which tmux session this is, as [`session_stamp`] reads it.
+    #[serde(skip)]
     pub tmux_session: String,
 }
 

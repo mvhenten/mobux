@@ -2,7 +2,7 @@
 //!
 //! A 60 s clip takes over a minute on a mobile uplink, and the browser cannot
 //! tell that apart from a dead server: its upload progress counts bytes handed
-//! to the kernel, not bytes that arrived. So the browser sends the clip in
+//! to the kernel, not bytes that arrived. So the browser sends a long clip in
 //! parts and times each one on its own (`postRecording` in
 //! `web/static/input-actions.js`). The parts are held here until `/transcribe`
 //! takes the whole clip.
@@ -19,7 +19,7 @@ use axum::http::StatusCode;
 /// 60 s of 16 kHz mono 16-bit PCM is ~1.9 MB; 8 MB leaves ample room.
 pub const CLIP_LIMIT_BYTES: usize = 8 * 1024 * 1024;
 /// `CLIP_PART_BYTES` in `web/static/input-actions.js`.
-pub const PART_LIMIT_BYTES: usize = 64 * 1024;
+pub const PART_LIMIT_BYTES: usize = 256 * 1024;
 /// What all unfinished clips together may hold: sixteen of 60 s.
 const TOTAL_LIMIT_BYTES: usize = 32 * 1024 * 1024;
 /// Bounds the bookkeeping of clips that hold next to nothing.
