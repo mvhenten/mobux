@@ -1,17 +1,12 @@
 // Playwright spec: per-kind STT provider persistence.
 //
-// Requires a throwaway server running on PORT 5198.
-// Launched externally before this suite runs (see Makefile / CI).
-//
-// Tests run against MOBUX_STT_URL (default http://localhost:5198).
-// Each test gets its own fresh browser context and data dir so they
-// are fully isolated from :5151.
+// Run with: make test-stt-per-kind
 
 const { test, expect } = require("./fixtures.cjs");
 
-const BASE = process.env.MOBUX_STT_URL || "https://localhost:5198";
-const USER = process.env.MOBUX_STT_USER || process.env.MOBUX_USER || "";
-const PASS = process.env.MOBUX_STT_PASS || process.env.MOBUX_PASS || "";
+const BASE = process.env.MOBUX_URL;
+const USER = process.env.MOBUX_USER || "";
+const PASS = process.env.MOBUX_PASS || "";
 
 // Helper: navigate to /app#/settings/stt and wait for the STT section to hydrate.
 async function openSettings(page) {

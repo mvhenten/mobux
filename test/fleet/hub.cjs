@@ -1,8 +1,8 @@
 // Isolated hub instance for fleet e2e: spawns ./target/debug/mobux on
-// a random free 127.0.0.1 port with its own MOBUX_DATA_DIR and HOME in
-// a temp dir, so it can never touch the live :5151 server, the :8281
-// smoke instance, or the shared sqlite config. Mirrors the env of
-// `make smoke-start` minus the fixed port and /tmp/mobux-smoke paths.
+// a random free 127.0.0.1 port with its own data dir and HOME inside the
+// run's directory, so it can never touch the live :5151 server, the smoke
+// instance, or the shared sqlite config. Its command line, tmux socket and
+// user name are the run's, so test/run.sh ends it when stop() never runs.
 //
 // Fleet wiring: the backend dials nodes with plain `ssh <target>`
 // (src/nodes.rs, src/tmux.rs), so each emulated node becomes a Host
@@ -19,11 +19,13 @@
 const { spawn, execFileSync } = require("child_process");
 const fs = require("fs");
 const net = require("net");
-const os = require("os");
 const path = require("path");
 
-const BINARY = path.join(__dirname, "..", "..", "target", "debug", "mobux");
-const HUB_USER = "fleet";
+const { assertOwnServer } = require("../lib/own-server.cjs");
+const { DATA_DIR } = require("../lib/run.cjs");
+
+const ROOT = path.join(__dirname, "..", "..");
+const HUB_USER = `${process.env.MOBUX_SMOKE_TMUX}-hub`;
 const HUB_PIN = "00000";
 
 function freePort() {
@@ -37,15 +39,14 @@ function freePort() {
   });
 }
 
-async function waitForHttp(base, timeoutMs) {
+async function waitForHub(base, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     try {
-      await fetch(base + "/");
+      await assertOwnServer({ url: base, user: HUB_USER, pass: HUB_PIN });
       return;
-    } catch (_) {
-      if (Date.now() > deadline)
-        throw new Error(`hub not answering at ${base} after ${timeoutMs}ms`);
+    } catch (err) {
+      if (Date.now() > deadline) throw err;
       await new Promise((r) => setTimeout(r, 150));
     }
   }
@@ -93,26 +94,26 @@ function writeSshConfig(home, nodes) {
 }
 
 async function startHub({ nodes = [] } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mobux-fleet-hub-"));
+  const dir = fs.mkdtempSync(path.join(DATA_DIR, "hub-"));
   const home = path.join(dir, "home");
   fs.mkdirSync(home);
   writeSshConfig(home, nodes);
   const sshBin = writeSshWrapper(dir, home);
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
-  const tmuxSocket = `mobux-fleet-hub-${port}`;
+  const tmuxSocket = `${HUB_USER}-${port}`;
   const log = path.join(dir, "mobux.log");
   const out = fs.openSync(log, "a");
 
-  const proc = spawn(BINARY, [], {
+  const proc = spawn("./target/debug/mobux", ["--data-dir", dir], {
+    cwd: ROOT,
     stdio: ["ignore", out, out],
+    // Nothing of the developer's own environment reaches the hub's shells.
     env: {
-      ...process.env,
+      LANG: "C.UTF-8",
       PATH: `${sshBin}:${process.env.PATH}`,
       HOME: home,
       HISTFILE: "/dev/null",
-      MOBUX_DATA_DIR: dir,
-      MOBUX_TLS: "0",
       MOBUX_TMUX_SOCKET: tmuxSocket,
       MOBUX_UPDATE_DISABLE_RUN: "1",
       MOBUX_PORT: String(port),
@@ -120,7 +121,7 @@ async function startHub({ nodes = [] } = {}) {
       MOBUX_PIN: HUB_PIN,
     },
   });
-  await waitForHttp(base, 10000);
+  await waitForHub(base, 10000);
 
   const authHeader =
     "Basic " + Buffer.from(`${HUB_USER}:${HUB_PIN}`).toString("base64");

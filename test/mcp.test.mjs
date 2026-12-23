@@ -13,9 +13,10 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 
 const require = createRequire(import.meta.url);
 const { createTmuxRunner, SMOKE_TMUX_SOCKET } = require("./lib/tmux.cjs");
+const assertRunsServer = require("./lib/own-server.cjs");
 
-const MCP_URL = process.env.MOBUX_MCP_URL || "http://127.0.0.1:8294/mcp";
-const BASE = process.env.MOBUX_URL || "http://127.0.0.1:8281";
+const MCP_URL = process.env.MOBUX_MCP_URL;
+const BASE = process.env.MOBUX_URL;
 const USER = process.env.MOBUX_USER || "";
 const PASS = process.env.MOBUX_PASS || "";
 const tmux = createTmuxRunner(SMOKE_TMUX_SOCKET);
@@ -76,6 +77,7 @@ function rawRequest(url, { method = "POST", headers = {}, body = "" } = {}) {
 }
 
 before(async () => {
+  await assertRunsServer();
   tmux(`new-session -d -s ${SESSION} -x 120 -y 30 "bash --norc --noprofile"`);
   client = new Client({ name: "mobux-e2e", version: "1.0.0" });
   await client.connect(new StreamableHTTPClientTransport(new URL(MCP_URL)));

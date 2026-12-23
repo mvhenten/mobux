@@ -22,7 +22,7 @@ const http = require("http");
 const path = require("path");
 const { resolveZshBin } = require("./lib/zsh.cjs");
 
-const BASE = process.env.MOBUX_URL || "https://localhost:5151";
+const BASE = process.env.MOBUX_URL;
 const APP = `${BASE}/app`;
 const USER = process.env.MOBUX_USER || "";
 const PASS = process.env.MOBUX_PASS || "";
@@ -40,8 +40,7 @@ const {
 // Dedicated tmux server/session, identical convention to smoke.spec.cjs, so
 // SPA session ops drive the smoke instance's tmux without colliding with the
 // host's default tmux server.
-const SANDBOX_HOME = process.env.MOBUX_TEST_HOME || "/tmp/mobux-smoke/home";
-const SHELL_ENV = `-e HISTFILE=/dev/null -e HOME=${SANDBOX_HOME}`;
+const { SANDBOX_HOME, SHELL_ENV } = require("./lib/run.cjs");
 const OSC_CWD = `${SANDBOX_HOME}/osc133-cwd`;
 const tmux = createTmuxRunner(SMOKE_TMUX_SOCKET);
 

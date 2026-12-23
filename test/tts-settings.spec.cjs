@@ -2,23 +2,21 @@
 // edit applies without a restart and keeps the key on the server, Settings →
 // Listen writes the `tts` block, and Test plays what a mock provider answers.
 // The spec reads and rewrites the smoke instance's config.json under
-// MOBUX_SMOKE_DATA and puts back what it found. Rides `make test-stt-per-kind`.
+// MOBUX_DATA_DIR and puts back what it found. Rides `make test-stt-per-kind`.
 
 const fs = require("fs");
 const http = require("http");
 const path = require("path");
 const { test, expect } = require("@playwright/test");
+const { SANDBOX_HOME } = require("./lib/run.cjs");
 
-const BASE = process.env.MOBUX_STT_URL || process.env.MOBUX_URL || "";
-const USER = process.env.MOBUX_STT_USER || process.env.MOBUX_USER || "";
-const PASS = process.env.MOBUX_STT_PASS || process.env.MOBUX_PASS || "";
+const BASE = process.env.MOBUX_URL;
+const USER = process.env.MOBUX_USER || "";
+const PASS = process.env.MOBUX_PASS || "";
 const AUTH = "Basic " + Buffer.from(`${USER}:${PASS}`).toString("base64");
-const DATA = process.env.MOBUX_SMOKE_DATA || process.env.MOBUX_DATA_DIR || "";
-const CONFIG = path.join(DATA, "home/.config/mobux/config.json");
+const CONFIG = path.join(SANDBOX_HOME, ".config/mobux/config.json");
 const STT_KEY = "file-mistral-key";
 const TTS_KEY = "tts-secret-key";
-
-test.skip(!BASE || !DATA, "needs the smoke instance and its data dir");
 
 function readConfig() {
   if (!fs.existsSync(CONFIG)) return {};

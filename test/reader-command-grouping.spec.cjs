@@ -21,19 +21,13 @@ const {
 const { resolveFishCommand } = require("./lib/fish.cjs");
 
 const tmux = createTmuxRunner(SMOKE_TMUX_SOCKET);
-const SANDBOX_HOME = process.env.MOBUX_TEST_HOME || "/tmp/mobux-smoke/home";
-// GitHub's runners set XDG_CONFIG_HOME, and so may a developer's own shell;
-// fish would follow it out of the sandbox.
-const SHELL_ENV =
-  `-e HISTFILE=/dev/null -e HOME=${SANDBOX_HOME} ` +
-  `-e XDG_CONFIG_HOME=${SANDBOX_HOME}/.config ` +
-  `-e XDG_DATA_HOME=${SANDBOX_HOME}/.local/share`;
+const { SANDBOX_HOME, SHELL_ENV } = require("./lib/run.cjs");
 const PROMPT = "mobuxtest: ";
 // Has a block of its own only when a resize made the shell redraw the first
 // prompt, so the tests leave it out.
 const WARM_UP = "true";
 
-const BASE = process.env.MOBUX_URL || "https://localhost:5151";
+const BASE = process.env.MOBUX_URL;
 const APP = `${BASE}/app`;
 const USER = process.env.MOBUX_USER || "";
 const PASS = process.env.MOBUX_PASS || "";

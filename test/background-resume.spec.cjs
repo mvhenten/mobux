@@ -6,15 +6,14 @@ const { test, expect } = require("./fixtures.cjs");
 const { createTmuxRunner, SMOKE_TMUX_SOCKET } = require("./lib/tmux.cjs");
 const terminalPage = require("./lib/terminal-page.cjs");
 
-const BASE = process.env.MOBUX_URL || "https://localhost:5151";
+const BASE = process.env.MOBUX_URL;
 const USER = process.env.MOBUX_USER || "";
 const PASS = process.env.MOBUX_PASS || "";
 const AUTH =
   USER && PASS
     ? "Basic " + Buffer.from(`${USER}:${PASS}`).toString("base64")
     : null;
-const SANDBOX_HOME = process.env.MOBUX_TEST_HOME || "/tmp/mobux-smoke/home";
-const SHELL_ENV = `-e HISTFILE=/dev/null -e HOME=${SANDBOX_HOME}`;
+const { SHELL_ENV } = require("./lib/run.cjs");
 const tmux = createTmuxRunner(SMOKE_TMUX_SOCKET);
 
 test.use({

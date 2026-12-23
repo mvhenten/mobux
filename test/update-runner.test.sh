@@ -17,7 +17,8 @@ FAIL=0
 ok()   { PASS=$((PASS+1)); printf 'ok   - %s\n' "$1"; }
 bad()  { FAIL=$((FAIL+1)); printf 'FAIL - %s\n' "$1"; }
 
-WORK="$(mktemp -d)"
+mkdir -p "$SCRIPT_DIR/.tmp"
+WORK="$(mktemp -d "$SCRIPT_DIR/.tmp/update-runner-test.XXXXXX")"
 trap 'rm -rf "$WORK"; [ -n "${HC_PID:-}" ] && kill "$HC_PID" 2>/dev/null' EXIT
 
 # Build a stub cargo whose `install` copies a payload (the "new binary") over

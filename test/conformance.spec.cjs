@@ -16,7 +16,7 @@
 const { test, expect } = require("./fixtures.cjs");
 const { execSync } = require("child_process");
 
-const BASE = process.env.MOBUX_URL || "https://localhost:5151";
+const BASE = process.env.MOBUX_URL;
 const USER = process.env.MOBUX_USER || "";
 const PASS = process.env.MOBUX_PASS || "";
 const AUTH =
@@ -26,8 +26,7 @@ const AUTH =
 const SESSION = process.env.MOBUX_TEST_SESSION || "mobux-conformance";
 
 const { createTmuxRunner, SMOKE_TMUX_SOCKET } = require("./lib/tmux.cjs");
-const SANDBOX_HOME = process.env.MOBUX_TEST_HOME || "/tmp/mobux-smoke/home";
-const SHELL_ENV = `-e HISTFILE=/dev/null -e HOME=${SANDBOX_HOME}`;
+const { SHELL_ENV } = require("./lib/run.cjs");
 const tmux = createTmuxRunner(SMOKE_TMUX_SOCKET);
 
 test.use({

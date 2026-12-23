@@ -19,10 +19,9 @@
 
 const { execSync } = require("child_process");
 
-// The tmux server (-L) the smoke instance drives. The Makefile exports
-// MOBUX_SMOKE_TMUX to both the instance and the specs, so a parallel checkout
-// can run its own.
-const SMOKE_TMUX_SOCKET = process.env.MOBUX_SMOKE_TMUX || "mobux-test";
+// The tmux server (-L) of this run; test/run.sh names it after the run. Without
+// a run there is none, and every invocation below refuses.
+const SMOKE_TMUX_SOCKET = process.env.MOBUX_SMOKE_TMUX;
 
 function sanitizedEnv(base = process.env) {
   const env = { ...base };
@@ -71,7 +70,8 @@ function createTmuxRunner(
   { envVar = "MOBUX_TEST_TMUX", exec = execSync } = {},
 ) {
   const cmdPrefix =
-    (envVar && process.env[envVar]) || `tmux -L ${defaultSocket}`;
+    (envVar && process.env[envVar]) ||
+    (defaultSocket ? `tmux -L ${defaultSocket}` : "tmux");
   return (args) => {
     const { command, options } = buildInvocation(cmdPrefix, args);
     return exec(command, options);
