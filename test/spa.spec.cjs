@@ -2119,16 +2119,17 @@ test.describe("mic dictation: fast submit + retry preserves audio", () => {
   //
   // The 30 s limit used to cover the upload too, so a long clip on a mobile
   // uplink was aborted while its bytes were still moving. The clip here is
-  // short and the uplink slowed to match: the upload alone outlasts the limit.
+  // short and the uplink slowed to match: the upload as a whole outlasts the
+  // limit, while each part of it lands well within.
   test("an upload that takes longer than the server timeout still gets its transcript", async ({
     page,
   }) => {
     test.setTimeout(90000);
     await openRecording(page);
-    await page.waitForTimeout(1500);
+    await page.waitForTimeout(4500);
 
     const cdp = await page.context().newCDPSession(page);
-    // The body really crosses the slowed link; only the answer is replaced.
+    // The audio really crosses the slowed link; only the answer is replaced.
     await cdp.send("Fetch.enable", {
       patterns: [{ urlPattern: "*/transcribe", requestStage: "Response" }],
     });
@@ -2146,7 +2147,7 @@ test.describe("mic dictation: fast submit + retry preserves audio", () => {
       offline: false,
       latency: 0,
       downloadThroughput: -1,
-      uploadThroughput: 1500,
+      uploadThroughput: 4000,
     });
 
     await page
@@ -2201,7 +2202,7 @@ test.describe("mic dictation: fast submit + retry preserves audio", () => {
       .toBe(false);
   });
 
-  test("Open settings keeps the recording; Discard recording drops it", async ({
+  test("Open settings keeps the recording; Discard drops it", async ({
     page,
   }) => {
     await page.route(/\/transcribe$/, (route) =>

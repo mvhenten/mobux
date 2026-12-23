@@ -455,6 +455,7 @@ export function createDictateAction({ send, node, button, onText } = {}) {
   // Never a no-op: if the overlay itself is missing or fails to render, fall
   // back to a native alert so the failure is still loud, never silent.
   function micFault(kind, extra, opts) {
+    if (destroyed) return;
     telemetry.log('mic.fault', extra ? { kind, extra } : { kind });
     button?.classList.remove('mic-recording');
     mic.recording = false;
@@ -553,37 +554,38 @@ export function createDictateAction({ send, node, button, onText } = {}) {
   // the backend is broken (e.g. it accepts the connection but never answers
   // POST /v1/audio/transcriptions — /health can look fine while this is
   // stuck). CPU transcription of a short clip normally takes a few seconds;
-  // this is generous headroom, not a normal-case budget. It limits silence,
-  // not the whole request: a long clip on a mobile uplink takes over a minute
-  // to upload, so every bit of upload progress starts the wait again.
+  // this is generous headroom, not a normal-case budget. AbortController
+  // actually cancels the in-flight request instead of just abandoning it.
   const TRANSCRIBE_TIMEOUT_MS = 30000;
 
-  // XMLHttpRequest because fetch() does not report upload progress. Rejects
-  // with a TimeoutError when neither the upload nor the server moves.
-  function postTranscribe(form) {
-    return new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      mic.request = xhr;
-      let timer = null;
-      const restartTimer = () => {
-        clearTimeout(timer);
-        timer = setTimeout(() => {
-          reject(new DOMException('no upload progress and no response', 'TimeoutError'));
-          xhr.abort();
-        }, TRANSCRIBE_TIMEOUT_MS);
-      };
-      xhr.upload.onprogress = restartTimer;
-      xhr.onload = () => resolve(xhr);
-      xhr.onerror = () => reject(new Error('network error'));
-      xhr.onabort = () => reject(new Error('request aborted'));
-      xhr.onloadend = () => {
-        clearTimeout(timer);
-        mic.request = null;
-      };
-      xhr.open('POST', u('transcribe'));
-      restartTimer();
-      xhr.send(form);
-    });
+  // A long clip needs over a minute on a mobile uplink, so it goes up in parts
+  // and the timeout applies to each: the server's answer to a part proves both
+  // the link and the server work. Browser upload progress proves neither, as
+  // it counts bytes handed to the kernel's send buffer.
+  const CLIP_PART_BYTES = 64 * 1024;
+
+  async function postWithTimeout(path, body) {
+    const controller = new AbortController();
+    mic.request = controller;
+    const timer = setTimeout(() => controller.abort(), TRANSCRIBE_TIMEOUT_MS);
+    try {
+      return await fetch(u(path), { method: 'POST', body, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // Resolves the /transcribe response, or the first refusal of a part.
+  async function postRecording(wav) {
+    const clip = String(Date.now());
+    for (let offset = 0; offset < wav.size; offset += CLIP_PART_BYTES) {
+      const part = wav.slice(offset, offset + CLIP_PART_BYTES);
+      const res = await postWithTimeout(`transcribe/parts?clip=${clip}&offset=${offset}`, part);
+      if (!res.ok) return res;
+    }
+    const form = new FormData();
+    form.append('clip', clip);
+    return postWithTimeout('transcribe', form);
   }
 
   function getUserMediaWithTimeout(constraints) {
@@ -776,29 +778,25 @@ export function createDictateAction({ send, node, button, onText } = {}) {
     if (destroyed) return null;
 
     try {
-      const form = new FormData();
-      form.append('audio', wav, 'speech.wav');
       telemetry.log('mic.transcribe.req', { bytes: wav.size });
 
       let res;
       try {
-        res = await postTranscribe(form);
+        res = await postRecording(wav);
       } catch (netErr) {
-        if (destroyed) return null;
-        if (netErr.name === 'TimeoutError') {
+        if (netErr?.name === 'AbortError') {
           telemetry.log('mic.transcribe.err', { stage: 'timeout' });
           micFault('transcribe-timeout', undefined, audioFallbackOpts());
           return null;
         }
-        telemetry.log('mic.transcribe.err', { stage: 'network', message: netErr.message });
-        micFault('network', netErr.message, audioFallbackOpts());
+        telemetry.log('mic.transcribe.err', { stage: 'network', message: netErr?.message || '' });
+        micFault('network', netErr?.message || 'network error', audioFallbackOpts());
         return null;
       }
-      if (destroyed) return null;
       telemetry.log('mic.transcribe.resp', { status: res.status });
 
-      if (res.status !== 200) {
-        const bodyText = res.responseText;
+      if (!res.ok) {
+        const bodyText = await res.text().catch(() => '');
         telemetry.log('mic.transcribe.err', { stage: 'http', status: res.status, body: bodyText.slice(0, 200) });
         if (res.status === 503) {
           micFault('model', '503 ' + bodyText.slice(0, 120), audioFallbackOpts());
@@ -808,7 +806,8 @@ export function createDictateAction({ send, node, button, onText } = {}) {
         return null;
       }
 
-      const { text } = JSON.parse(res.responseText);
+      const { text } = await res.json();
+      if (destroyed) return null;
       telemetry.log('mic.transcribe.ok', { textLength: (text || '').trim().length });
       dropPending();
       return text && text.trim() ? text : '';

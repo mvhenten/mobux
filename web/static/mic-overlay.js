@@ -705,7 +705,7 @@ export function createMicOverlay(handlers) {
     if (typeof opts.onSubmitAudio === 'function') {
       const discardBtn = document.createElement('button');
       discardBtn.className = 'mo-btn mo-discard';
-      discardBtn.textContent = '✕ Discard recording';
+      discardBtn.textContent = '✕ Discard';
       discardBtn.addEventListener('click', dismissFault);
       root.querySelector('.mo-fault-btn-row').appendChild(discardBtn);
     } else {
