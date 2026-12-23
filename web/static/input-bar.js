@@ -167,7 +167,7 @@ export function createInputBar(engine, send, node = '') {
   const dictate = createDictateAction({
     send,
     node,
-    session: engine.session,
+    engine,
     button: micBtn,
     onText: () => input.focus(),
   });

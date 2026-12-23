@@ -624,7 +624,7 @@ export function createTerminal({
     if (topBar || isMobile) return;
     topBar = createTopBar({
       send: (d) => core.send(d),
-      session,
+      engine: core,
       toggleReader: viewToggle ? () => viewToggle.toggle() : null,
       isReader: () => !!viewToggle?.isReader?.(),
       toggleRead: readToggle ? () => readToggle.toggle() : null,
