@@ -9,10 +9,8 @@
 // localStorage.clear() + reseed, moved server-side). The suite runs workers=1,
 // so this global row is never raced.
 //
-// Only seeds when MOBUX_URL is set (the smoke/spa/critical-path runs). The STT
-// runs use MOBUX_STT_URL and never exercise the terminal, so they skip it —
-// recognising the `.invalid` address playwright.config.cjs fills in, which
-// also keeps every spec off the live :5151 server. The `request` fixture inherits the spec's extraHTTPHeaders
+// Only seeds when the run has a server: playwright.config.cjs fills in an
+// `.invalid` address when it has none. The `request` fixture inherits the spec's extraHTTPHeaders
 // (basic auth) and ignoreHTTPSErrors from playwright.config.cjs.
 //
 // Selection: each project in playwright.config.cjs sets

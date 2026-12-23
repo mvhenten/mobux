@@ -18,24 +18,24 @@ const os = require("os");
 const path = require("path");
 const { test, expect } = require("./fixtures.cjs");
 
-const BASE = process.env.MOBUX_URL || "http://127.0.0.1:8281";
+const BASE = process.env.MOBUX_URL;
 const USER = process.env.MOBUX_USER || "";
 const PASS = process.env.MOBUX_PASS || "";
 const BASIC =
   USER && PASS
     ? "Basic " + Buffer.from(`${USER}:${PASS}`).toString("base64")
     : null;
-const DATA_DIR = process.env.MOBUX_DATA_DIR || "/tmp/mobux-smoke";
-const ACCESS_PORT = Number(process.env.MOBUX_ACCESS_PORT || 8293);
-const JWKS_PORT = Number(process.env.MOBUX_ACCESS_JWKS_PORT || 8292);
-const AUD = process.env.MOBUX_ACCESS_AUD || "mobux-smoke-aud";
-const EMAIL = process.env.MOBUX_ACCESS_EMAIL || "smoke@example.com";
+const { DATA_DIR } = require("./lib/run.cjs");
+const ACCESS_PORT = Number(process.env.MOBUX_ACCESS_PORT);
+const JWKS_PORT = Number(process.env.MOBUX_ACCESS_JWKS_PORT);
+const AUD = process.env.MOBUX_ACCESS_AUD;
+const EMAIL = process.env.MOBUX_ACCESS_EMAIL;
 const ACCESS = `http://127.0.0.1:${ACCESS_PORT}`;
 const TEAM = `http://127.0.0.1:${JWKS_PORT}`;
 const KID = "smoke-access-key";
 const ASSERTION = "Cf-Access-Jwt-Assertion";
 const SESSION = `access-${process.pid}`;
-const PROXY_FIXTURE_PORT = Number(process.env.MOBUX_PROXY_FIXTURE_PORT || 8291);
+const PROXY_FIXTURE_PORT = Number(process.env.MOBUX_PROXY_FIXTURE_PORT);
 const EVIL = "http://evil.example";
 
 test.use({
@@ -50,7 +50,6 @@ function loadKey() {
   const { privateKey } = crypto.generateKeyPairSync("rsa", {
     modulusLength: 2048,
   });
-  fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.writeFileSync(file, privateKey.export({ type: "pkcs8", format: "pem" }));
   return privateKey;
 }

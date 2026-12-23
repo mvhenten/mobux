@@ -25,7 +25,7 @@ const {
 } = require("./lib/tmux.cjs");
 const { resolveZshBin } = require("./lib/zsh.cjs");
 
-const BASE = process.env.MOBUX_URL || "https://localhost:5151";
+const BASE = process.env.MOBUX_URL;
 const APP = `${BASE}/app`;
 const USER = process.env.MOBUX_USER || "";
 const PASS = process.env.MOBUX_PASS || "";
@@ -38,13 +38,12 @@ test.use({
   ...(AUTH ? { extraHTTPHeaders: { Authorization: AUTH } } : {}),
 });
 
-const SANDBOX_HOME = process.env.MOBUX_TEST_HOME || "/tmp/mobux-smoke/home";
+const { DATA_DIR, SANDBOX_HOME, SHELL_ENV } = require("./lib/run.cjs");
 
 // Seeded into the rcfile AND used to build the exact command line each
 // entry must carry, so the two can never drift apart.
 const BASH_PROMPT = "sessionhisttest: ";
 const ZSH_PROMPT = "mobuxtest: ";
-const SHELL_ENV = `-e HISTFILE=/dev/null -e HOME=${SANDBOX_HOME}`;
 const tmux = createTmuxRunner(SMOKE_TMUX_SOCKET);
 
 async function apiInstall(page, shell) {
@@ -700,9 +699,6 @@ test("conversation history: invalid cursor is a 400, not a silent empty page", a
 // CI runs the Rust unit tests through `cargo test --no-run` (`ci.yml`), so
 // these are the gate and the unit tests mirroring them are additive.
 
-// The smoke instance's MOBUX_DATA_DIR: the Makefile's smoke-start puts the
-// sandbox HOME inside it.
-const DATA_DIR = process.env.MOBUX_TEST_DATA_DIR || path.dirname(SANDBOX_HOME);
 const HISTORY_DIR = `${DATA_DIR}/history`;
 const MAX_WIRE_OUTPUT_BYTES = 16 * 1024;
 const MAX_PAGE_BYTES = 512 * 1024;

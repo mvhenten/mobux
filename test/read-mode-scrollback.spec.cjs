@@ -17,7 +17,7 @@ const fs = require("fs");
 const path = require("path");
 const { test, expect } = require("./fixtures.cjs");
 
-const BASE = process.env.MOBUX_URL || "https://localhost:5151";
+const BASE = process.env.MOBUX_URL;
 const APP = `${BASE}/app`;
 const USER = process.env.MOBUX_USER || "";
 const PASS = process.env.MOBUX_PASS || "";
@@ -33,7 +33,7 @@ test.use({
 // Where the instance under test keeps its conversation record, one JSONL
 // file per session. `make test-spa` hands it over; without it the e2e half
 // has nowhere to seed and skips.
-const DATA_DIR = process.env.MOBUX_DATA_DIR || "";
+const { DATA_DIR } = require("./lib/run.cjs");
 
 // Longer than the 200-turn mount tail by enough that one extra page would
 // not reach the start either.
@@ -432,11 +432,6 @@ test("paging older turns in does not re-engage bottom-follow", async ({
 const SEEDED_SESSION = `readback-${process.pid}`;
 
 test.describe("against the real endpoint", () => {
-  test.skip(
-    DATA_DIR === "",
-    "needs MOBUX_DATA_DIR to seed the instance's record",
-  );
-
   test.beforeAll(() => {
     const dir = path.join(DATA_DIR, "history");
     fs.mkdirSync(dir, { recursive: true });

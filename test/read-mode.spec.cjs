@@ -30,7 +30,7 @@ const {
 } = require("./lib/tmux.cjs");
 const { resolveZshBin } = require("./lib/zsh.cjs");
 
-const BASE = process.env.MOBUX_URL || "https://localhost:5151";
+const BASE = process.env.MOBUX_URL;
 const APP = `${BASE}/app`;
 const USER = process.env.MOBUX_USER || "";
 const PASS = process.env.MOBUX_PASS || "";
@@ -43,8 +43,7 @@ test.use({
   ...(AUTH ? { extraHTTPHeaders: { Authorization: AUTH } } : {}),
 });
 
-const SANDBOX_HOME = process.env.MOBUX_TEST_HOME || "/tmp/mobux-smoke/home";
-const SHELL_ENV = `-e HISTFILE=/dev/null -e HOME=${SANDBOX_HOME}`;
+const { SANDBOX_HOME, SHELL_ENV } = require("./lib/run.cjs");
 const tmux = createTmuxRunner(SMOKE_TMUX_SOCKET);
 
 const ERROR_TEXT = "can't reach the server — retrying";

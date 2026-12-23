@@ -12,7 +12,7 @@
 
 const { test, expect } = require("./fixtures.cjs");
 
-const BASE = process.env.MOBUX_URL || "https://localhost:5151";
+const BASE = process.env.MOBUX_URL;
 const APP = `${BASE}/app`;
 const USER = process.env.MOBUX_USER || "";
 const PASS = process.env.MOBUX_PASS || "";

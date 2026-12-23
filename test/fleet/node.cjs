@@ -27,8 +27,8 @@
 const { execFileSync } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
-const os = require("os");
 const path = require("path");
+const { DATA_DIR } = require("../lib/run.cjs");
 
 const IMAGE = "localhost/mobux-fleet-node:dev";
 const FLEET_DIR = __dirname;
@@ -92,7 +92,7 @@ function ensureImage() {
 async function startNode({ name = "node" } = {}) {
   await ensureImage();
 
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `mobux-fleet-${name}-`));
+  const dir = fs.mkdtempSync(path.join(DATA_DIR, `node-${name}-`));
   const identity = path.join(dir, "client_key");
   keygen(identity);
   const authorizedKeys = path.join(dir, "authorized_keys");
@@ -111,6 +111,9 @@ async function startNode({ name = "node" } = {}) {
       "-d",
       "--name",
       container,
+      // test/run.sh removes the container by this file when stop() never runs.
+      "--cidfile",
+      path.join(dir, "node.cid"),
       "-p",
       "127.0.0.1::22",
       "-v",

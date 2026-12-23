@@ -1,14 +1,12 @@
 // Playwright spec: STT settings UX improvements (self-discovering, low-effort).
 //
-// Requires a throwaway server running on PORT 5198.
-// Run: MOBUX_STT_URL=http://localhost:5198 MOBUX_STT_USER=testuser MOBUX_STT_PASS=testpin
-//      npx playwright test stt-ux.spec.cjs
+// Run with: make test-stt-ux
 
 const { test, expect } = require("./fixtures.cjs");
 
-const BASE = process.env.MOBUX_STT_URL || "https://localhost:5198";
-const USER = process.env.MOBUX_STT_USER || "testuser";
-const PASS = process.env.MOBUX_STT_PASS || "testpin";
+const BASE = process.env.MOBUX_URL;
+const USER = process.env.MOBUX_USER;
+const PASS = process.env.MOBUX_PASS;
 
 async function openSettings(page) {
   await page.context().setHTTPCredentials({ username: USER, password: PASS });

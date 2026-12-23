@@ -8,14 +8,14 @@
 const path = require("path");
 const { test, expect } = require("./fixtures.cjs");
 
-const BASE = process.env.MOBUX_URL || "https://localhost:5151";
+const BASE = process.env.MOBUX_URL;
 const USER = process.env.MOBUX_USER || "";
 const PASS = process.env.MOBUX_PASS || "";
 const AUTH =
   USER && PASS
     ? "Basic " + Buffer.from(`${USER}:${PASS}`).toString("base64")
     : null;
-const PORT = Number(process.env.MOBUX_PROXY_FIXTURE_PORT || 8291);
+const PORT = Number(process.env.MOBUX_PROXY_FIXTURE_PORT);
 const PREFIX = "/proxy/workspace/8080";
 
 test.use({

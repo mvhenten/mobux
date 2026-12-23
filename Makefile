@@ -7,23 +7,11 @@
 MOBUX_PORT       ?= 5151
 MOBUX_DEV_PORT   ?= 5152
 MOBUX_SMOKE_PORT ?= 8281
-MOBUX_SMOKE_DATA ?= /tmp/mobux-smoke
-# tmux server (-L) the smoke instance and the specs drive (exported to both);
-# set it per checkout to run smoke instances side by side.
-MOBUX_SMOKE_TMUX ?= mobux-test
-export MOBUX_SMOKE_TMUX
-# Loopback port the smoke instance proxies as `up`; test/proxy.spec.cjs
-# starts its fixture server there.
-MOBUX_PROXY_FIXTURE_PORT ?= $(shell expr $(MOBUX_SMOKE_PORT) + 10)
-# Loopback port the smoke instance serves MCP on; test/mcp.test.mjs drives it.
-MOBUX_SMOKE_MCP_PORT ?= $(shell expr $(MOBUX_SMOKE_PORT) + 13)
-# The smoke instance runs the Cloudflare Access listener on
-# MOBUX_ACCESS_SMOKE_PORT against a team whose keys test/access.spec.cjs
-# serves on MOBUX_ACCESS_JWKS_PORT.
-MOBUX_ACCESS_SMOKE_PORT ?= $(shell expr $(MOBUX_SMOKE_PORT) + 12)
-MOBUX_ACCESS_JWKS_PORT  ?= $(shell expr $(MOBUX_SMOKE_PORT) + 11)
-MOBUX_ACCESS_SMOKE_AUD  ?= mobux-smoke-aud
-MOBUX_ACCESS_SMOKE_EMAIL ?= smoke@example.com
+export MOBUX_SMOKE_PORT
+# Starts a throwaway mobux for one command and cleans up after it. Every run
+# has its own directory, tmux server and login, so runs in two checkouts only
+# need two values of MOBUX_SMOKE_PORT.
+TEST_RUN         := ./test/run.sh
 MOBUX_USER       ?= $(USER)
 MOBUX_PIN        ?= 30879
 CARGO            := $(HOME)/.cargo/bin/cargo
@@ -36,11 +24,10 @@ TWA_INSTALL_DIR   ?= web/static/install
 TWA_WELLKNOWN_DIR ?= web/static/.well-known
 MOBUX_DEV_DOMAIN  ?= sandbox:5152
 PID              := $(shell lsof -ti :$(MOBUX_PORT) 2>/dev/null)
-SMOKE_PID        := $(shell lsof -ti :$(MOBUX_SMOKE_PORT) 2>/dev/null)
 
 .PHONY: build run dev dev-watch _dev-bounce clean start stop restart status logs test web setup setup-twa twa twa-dev \
         transcribe setup-transcribe tts-voice \
-        smoke-start smoke-stop smoke-logs smoke-status \
+        smoke-start smoke-stop smoke-logs smoke-status smoke-sweep \
         test-smoke test-critical-path test-update-runner test-install test-spa test-reader test-reader-grouping test-read-mode-scrollback test-stt-ux test-stt-per-kind test-e2e \
         podman-build podman-run podman-stop podman-test
 
@@ -186,50 +173,18 @@ logs:
 	@tail -f /tmp/mobux.log
 
 # ---------------------------------------------------------------------------
-# smoke-*: throw-away mobux instance for local end-to-end verification.
-# Distinct port + isolated data dir so the long-running `make start`
-# instance is never touched. Always kill by port (SMOKE_PID), never by
-# binary pattern.
+# smoke-*: throw-away mobux instance for local end-to-end verification; see
+# test/run.sh for what belongs to it. smoke-sweep cleans up what interrupted
+# runs in this checkout left behind; every new run does that first as well.
 # ---------------------------------------------------------------------------
 smoke-start: build
-	@if [ -n "$(SMOKE_PID)" ]; then echo "smoke already running (pid $(SMOKE_PID)) on $(MOBUX_SMOKE_PORT)"; exit 1; fi
-	@if [ "$(MOBUX_SMOKE_PORT)" = "$(MOBUX_PORT)" ]; then echo "MOBUX_SMOKE_PORT must differ from MOBUX_PORT"; exit 1; fi
-	@mkdir -p $(MOBUX_SMOKE_DATA)/home
-	@# The tests create and kill sessions on this server; with exit-empty on,
-	@# killing the last one would take the server down under the next test.
-	@# Without the XDG variables fish keeps to that HOME as well.
-	@env -u TMUX -u TMUX_PANE -u XDG_CONFIG_HOME -u XDG_DATA_HOME \
-		HOME=$(MOBUX_SMOKE_DATA)/home HISTFILE=/dev/null \
-		tmux -L $(MOBUX_SMOKE_TMUX) start-server \; set-option -s exit-empty off
-	@nohup env MOBUX_DATA_DIR=$(MOBUX_SMOKE_DATA) MOBUX_TLS=0 \
-		MOBUX_CONFIG_DIR=$(MOBUX_SMOKE_DATA)/home/.config/mobux \
-		HOME=$(MOBUX_SMOKE_DATA)/home HISTFILE=/dev/null \
-		MOBUX_TMUX_SOCKET=$(MOBUX_SMOKE_TMUX) \
-		MOBUX_UPDATE_TEST_INDEX='{"name":"mobux","vers":"999.0.0","yanked":false}' \
-		MOBUX_UPDATE_CHECK_URL=http://127.0.0.1:$(MOBUX_SMOKE_PORT)/api/update/test-index \
-		MOBUX_UPDATE_DISABLE_RUN=1 \
-		MOBUX_FILES=site=$(CURDIR)/test/assets/files-site MOBUX_FILES_LISTING=1 \
-		MOBUX_PROXY=up=$(MOBUX_PROXY_FIXTURE_PORT) \
-		MOBUX_MCP_PORT=$(MOBUX_SMOKE_MCP_PORT) \
-		MOBUX_ACCESS_PORT=$(MOBUX_ACCESS_SMOKE_PORT) \
-		MOBUX_ACCESS_TEAM_DOMAIN=http://127.0.0.1:$(MOBUX_ACCESS_JWKS_PORT) \
-		MOBUX_ACCESS_AUD=$(MOBUX_ACCESS_SMOKE_AUD) \
-		MOBUX_ACCESS_ALLOWED_EMAILS=$(MOBUX_ACCESS_SMOKE_EMAIL) \
-		MOBUX_PORT=$(MOBUX_SMOKE_PORT) MOBUX_AUTH_USER=smoke MOBUX_PIN=00000 \
-		./target/debug/mobux > $(MOBUX_SMOKE_DATA)/mobux.log 2>&1 < /dev/null &
-	@sleep 2 && lsof -i :$(MOBUX_SMOKE_PORT) >/dev/null 2>&1 \
-		&& echo "smoke mobux running on port $(MOBUX_SMOKE_PORT) (data $(MOBUX_SMOKE_DATA))" \
-		|| { echo "smoke FAILED to start"; tail $(MOBUX_SMOKE_DATA)/mobux.log; exit 1; }
+	@$(TEST_RUN) start
 
-smoke-stop:
-	@if [ -n "$(SMOKE_PID)" ]; then kill $(SMOKE_PID) && echo "smoke stopped (pid $(SMOKE_PID))"; else echo "smoke not running"; fi
-	@env -u TMUX -u TMUX_PANE tmux -L $(MOBUX_SMOKE_TMUX) kill-server 2>/dev/null || true
+smoke-stop smoke-status smoke-sweep:
+	@$(TEST_RUN) $(@:smoke-%=%)
 
 smoke-logs:
-	@tail -f $(MOBUX_SMOKE_DATA)/mobux.log
-
-smoke-status:
-	@if [ -n "$(SMOKE_PID)" ]; then echo "smoke running (pid $(SMOKE_PID)) on port $(MOBUX_SMOKE_PORT)"; else echo "smoke not running"; fi
+	@tail -f .tmp/test-runs/mobux-smoke-$(MOBUX_SMOKE_PORT)-*/mobux.log
 
 test: test-e2e
 
@@ -239,13 +194,8 @@ test: test-e2e
 # the host (smoke creates real `mobux-smoke` sessions); for full
 # isolation see the podman follow-up.
 .PHONY: test-smoke
-test-smoke:
-	@$(MAKE) smoke-start
-	@trap '$(MAKE) smoke-stop' EXIT; \
-		MOBUX_URL=http://127.0.0.1:$(MOBUX_SMOKE_PORT) \
-		MOBUX_DATA_DIR=$(MOBUX_SMOKE_DATA) \
-		MOBUX_USER=smoke MOBUX_PASS=00000 \
-		npx playwright test test/smoke.spec.cjs
+test-smoke: build
+	@$(TEST_RUN) test npx playwright test test/smoke.spec.cjs
 
 # Pure-Node tests of the browser modules that need no page (node:test). Run
 # ahead of the critical path so CI's e2e job covers them.
@@ -266,88 +216,48 @@ check-package:
 	echo "check-package: crate ships the settings app and both renderers"
 
 .PHONY: test-critical-path
-test-critical-path: test-node check-package
-	@$(MAKE) smoke-start
-	@trap '$(MAKE) smoke-stop' EXIT; \
-		MOBUX_URL=http://127.0.0.1:$(MOBUX_SMOKE_PORT) \
-		MOBUX_DATA_DIR=$(MOBUX_SMOKE_DATA) \
-		MOBUX_USER=smoke MOBUX_PASS=00000 \
-		MOBUX_PROXY_FIXTURE_PORT=$(MOBUX_PROXY_FIXTURE_PORT) \
-		MOBUX_ACCESS_PORT=$(MOBUX_ACCESS_SMOKE_PORT) \
-		MOBUX_ACCESS_JWKS_PORT=$(MOBUX_ACCESS_JWKS_PORT) \
-		MOBUX_ACCESS_AUD=$(MOBUX_ACCESS_SMOKE_AUD) \
-		MOBUX_ACCESS_EMAIL=$(MOBUX_ACCESS_SMOKE_EMAIL) \
-		npx playwright test test/critical-path.spec.cjs test/native-select.spec.cjs test/files.spec.cjs test/proxy.spec.cjs test/access.spec.cjs && \
-		$(MCP_TEST)
+test-critical-path: test-node check-package build
+	@$(TEST_RUN) test sh -c 'npx playwright test test/critical-path.spec.cjs test/native-select.spec.cjs test/files.spec.cjs test/proxy.spec.cjs test/access.spec.cjs && \
+		$(MCP_TEST)'
 
 # The loopback MCP server, driven with the official MCP client against the
 # smoke instance. Runs as part of `make test-critical-path`; standalone here
 # for local iteration.
-MCP_TEST = MOBUX_MCP_URL=http://127.0.0.1:$(MOBUX_SMOKE_MCP_PORT)/mcp \
-	MOBUX_URL=http://127.0.0.1:$(MOBUX_SMOKE_PORT) \
-	MOBUX_USER=smoke MOBUX_PASS=00000 \
-	node --test --test-timeout=30000 test/mcp.test.mjs
+MCP_TEST = node --test --test-timeout=30000 test/mcp.test.mjs
 
 .PHONY: test-mcp
-test-mcp:
-	@$(MAKE) smoke-start
-	@trap '$(MAKE) smoke-stop' EXIT; $(MCP_TEST)
+test-mcp: build
+	@$(TEST_RUN) test $(MCP_TEST)
 
 # Select mode in the live terminal view: long-press shows the rows as real
 # text on the renderer's grid for the browser's own selection and link
 # anchors, and a double-tap reaches the input bar. Runs as part of
 # `make test-critical-path`; standalone here for local iteration.
 .PHONY: test-native-select
-test-native-select:
-	@$(MAKE) smoke-start
-	@trap '$(MAKE) smoke-stop' EXIT; \
-		MOBUX_URL=http://127.0.0.1:$(MOBUX_SMOKE_PORT) \
-		MOBUX_DATA_DIR=$(MOBUX_SMOKE_DATA) \
-		MOBUX_USER=smoke MOBUX_PASS=00000 \
-		npx playwright test test/native-select.spec.cjs
+test-native-select: build
+	@$(TEST_RUN) test npx playwright test test/native-select.spec.cjs
 
 # /files/<name>/: the smoke instance serves test/assets/files-site as `site`.
 # Runs as part of `make test-critical-path`; standalone here for local
 # iteration.
 .PHONY: test-files
-test-files:
-	@$(MAKE) smoke-start
-	@trap '$(MAKE) smoke-stop' EXIT; \
-		MOBUX_URL=http://127.0.0.1:$(MOBUX_SMOKE_PORT) \
-		MOBUX_DATA_DIR=$(MOBUX_SMOKE_DATA) \
-		MOBUX_USER=smoke MOBUX_PASS=00000 \
-		npx playwright test test/files.spec.cjs
+test-files: build
+	@$(TEST_RUN) test npx playwright test test/files.spec.cjs
 
 # /proxy/<name>/: the smoke instance proxies `up` to the fixture server the
 # spec starts on MOBUX_PROXY_FIXTURE_PORT. Runs as part of
 # `make test-critical-path`; standalone here for local iteration.
 .PHONY: test-proxy
-test-proxy:
-	@$(MAKE) smoke-start
-	@trap '$(MAKE) smoke-stop' EXIT; \
-		MOBUX_URL=http://127.0.0.1:$(MOBUX_SMOKE_PORT) \
-		MOBUX_DATA_DIR=$(MOBUX_SMOKE_DATA) \
-		MOBUX_USER=smoke MOBUX_PASS=00000 \
-		MOBUX_PROXY_FIXTURE_PORT=$(MOBUX_PROXY_FIXTURE_PORT) \
-		npx playwright test test/proxy.spec.cjs
+test-proxy: build
+	@$(TEST_RUN) test npx playwright test test/proxy.spec.cjs
 
 # The Cloudflare Access listener: the smoke instance listens on
-# MOBUX_ACCESS_SMOKE_PORT and trusts the keys the spec serves on
+# MOBUX_ACCESS_PORT and trusts the keys the spec serves on
 # MOBUX_ACCESS_JWKS_PORT. Runs as part of `make test-critical-path`;
 # standalone here for local iteration.
 .PHONY: test-access
-test-access:
-	@$(MAKE) smoke-start
-	@trap '$(MAKE) smoke-stop' EXIT; \
-		MOBUX_URL=http://127.0.0.1:$(MOBUX_SMOKE_PORT) \
-		MOBUX_DATA_DIR=$(MOBUX_SMOKE_DATA) \
-		MOBUX_USER=smoke MOBUX_PASS=00000 \
-		MOBUX_PROXY_FIXTURE_PORT=$(MOBUX_PROXY_FIXTURE_PORT) \
-		MOBUX_ACCESS_PORT=$(MOBUX_ACCESS_SMOKE_PORT) \
-		MOBUX_ACCESS_JWKS_PORT=$(MOBUX_ACCESS_JWKS_PORT) \
-		MOBUX_ACCESS_AUD=$(MOBUX_ACCESS_SMOKE_AUD) \
-		MOBUX_ACCESS_EMAIL=$(MOBUX_ACCESS_SMOKE_EMAIL) \
-		npx playwright test test/access.spec.cjs
+test-access: build
+	@$(TEST_RUN) test npx playwright test test/access.spec.cjs
 
 # Self-updater script logic: snapshot / rollback / cargo-fail / abort paths
 # against a dummy binary and stub cargo, in --no-systemd mode (no systemctl,
@@ -366,25 +276,15 @@ test-install:
 	@bash test/install.test.sh
 
 # STT settings UX: run stt-ux.spec.cjs against the smoke instance.
-# Uses MOBUX_STT_URL so the spec's openSettings() hits the smoke server.
 .PHONY: test-stt-ux
-test-stt-ux:
-	@$(MAKE) smoke-start
-	@trap '$(MAKE) smoke-stop' EXIT; \
-		MOBUX_STT_URL=http://127.0.0.1:$(MOBUX_SMOKE_PORT) \
-		MOBUX_STT_USER=smoke MOBUX_STT_PASS=00000 \
-		npx playwright test test/stt-ux.spec.cjs
+test-stt-ux: build
+	@$(TEST_RUN) test npx playwright test test/stt-ux.spec.cjs
 
 # Speech provider settings against the smoke instance. tts-settings.spec.cjs
-# edits the smoke instance's config.json under MOBUX_SMOKE_DATA.
+# edits the smoke instance's config.json under MOBUX_DATA_DIR.
 .PHONY: test-stt-per-kind
-test-stt-per-kind:
-	@$(MAKE) smoke-start
-	@trap '$(MAKE) smoke-stop' EXIT; \
-		MOBUX_STT_URL=http://127.0.0.1:$(MOBUX_SMOKE_PORT) \
-		MOBUX_STT_USER=smoke MOBUX_STT_PASS=00000 \
-		MOBUX_SMOKE_DATA=$(MOBUX_SMOKE_DATA) \
-		npx playwright test test/stt-per-kind.spec.cjs test/tts-settings.spec.cjs
+test-stt-per-kind: build
+	@$(TEST_RUN) test npx playwright test test/stt-per-kind.spec.cjs test/tts-settings.spec.cjs
 
 # SPA coverage: the Preact/Wouter UI served at /app on the smoke instance
 # (built into web/static/spa by `make build`, which smoke-start depends on).
@@ -400,13 +300,8 @@ test-stt-per-kind:
 # test-read-mode-render` / `make test-read-mode` still exist standalone for
 # local iteration.
 .PHONY: test-spa
-test-spa:
-	@$(MAKE) smoke-start
-	@trap '$(MAKE) smoke-stop' EXIT; \
-		MOBUX_URL=http://127.0.0.1:$(MOBUX_SMOKE_PORT) \
-		MOBUX_DATA_DIR=$(MOBUX_SMOKE_DATA) \
-		MOBUX_USER=smoke MOBUX_PASS=00000 \
-		npx playwright test test/spa.spec.cjs test/settings-ui.spec.cjs test/mcp-settings.spec.cjs test/spa-base.spec.cjs test/pages-listing.spec.cjs test/pages-settings.spec.cjs test/reader-font.spec.cjs test/reader-command-grouping.spec.cjs test/session-history.spec.cjs test/read-mode-render.spec.cjs test/read-mode.spec.cjs test/read-mode-scrollback.spec.cjs test/background-resume.spec.cjs
+test-spa: build
+	@$(TEST_RUN) test npx playwright test test/spa.spec.cjs test/settings-ui.spec.cjs test/mcp-settings.spec.cjs test/spa-base.spec.cjs test/pages-listing.spec.cjs test/pages-settings.spec.cjs test/reader-font.spec.cjs test/reader-command-grouping.spec.cjs test/session-history.spec.cjs test/read-mode-render.spec.cjs test/read-mode.spec.cjs test/read-mode-scrollback.spec.cjs test/background-resume.spec.cjs
 
 # URL base helper (web/spa/src/lib/base.js): pure Node, no browser and no
 # server, so it runs on its own. Rides `make test-spa` in CI.
@@ -419,13 +314,8 @@ test-spa-base:
 # synthetic document snapshot (no tmux/PTY session needed). Same isolated
 # smoke instance as the rest of the suite.
 .PHONY: test-reader
-test-reader:
-	@$(MAKE) smoke-start
-	@trap '$(MAKE) smoke-stop' EXIT; \
-		MOBUX_URL=http://127.0.0.1:$(MOBUX_SMOKE_PORT) \
-		MOBUX_DATA_DIR=$(MOBUX_SMOKE_DATA) \
-		MOBUX_USER=smoke MOBUX_PASS=00000 \
-		npx playwright test test/reader-font.spec.cjs
+test-reader: build
+	@$(TEST_RUN) test npx playwright test test/reader-font.spec.cjs
 
 # Reader command grouping (issue #219): OSC 133 C/D markers group each
 # command with its output into one block with a muted exit-status chip, and
@@ -434,13 +324,8 @@ test-reader:
 # tmux/PTY session needed). Same isolated smoke instance as the rest of the
 # suite.
 .PHONY: test-reader-grouping
-test-reader-grouping:
-	@$(MAKE) smoke-start
-	@trap '$(MAKE) smoke-stop' EXIT; \
-		MOBUX_URL=http://127.0.0.1:$(MOBUX_SMOKE_PORT) \
-		MOBUX_DATA_DIR=$(MOBUX_SMOKE_DATA) \
-		MOBUX_USER=smoke MOBUX_PASS=00000 \
-		npx playwright test test/reader-command-grouping.spec.cjs
+test-reader-grouping: build
+	@$(TEST_RUN) test npx playwright test test/reader-command-grouping.spec.cjs
 
 # Read mode renderer (issue #234): the recorded conversation as a dialogue —
 # command left, output right, muted exit chip, escapes stripped. Drives
@@ -448,13 +333,8 @@ test-reader-grouping:
 # no tmux/PTY session and no terminal document are involved. Same isolated
 # smoke instance as the rest of the suite.
 .PHONY: test-read-mode-render
-test-read-mode-render:
-	@$(MAKE) smoke-start
-	@trap '$(MAKE) smoke-stop' EXIT; \
-		MOBUX_URL=http://127.0.0.1:$(MOBUX_SMOKE_PORT) \
-		MOBUX_DATA_DIR=$(MOBUX_SMOKE_DATA) \
-		MOBUX_USER=smoke MOBUX_PASS=00000 \
-		npx playwright test test/read-mode-render.spec.cjs
+test-read-mode-render: build
+	@$(TEST_RUN) test npx playwright test test/read-mode-render.spec.cjs
 
 # Read mode's scrollback: the backward page that makes everything before the
 # mount tail reachable, and the prose/monospace split in the output. Seeds a
@@ -462,13 +342,8 @@ test-read-mode-render:
 # involved. Runs as part of `make test-spa`; standalone here for local
 # iteration.
 .PHONY: test-read-mode-scrollback
-test-read-mode-scrollback:
-	@$(MAKE) smoke-start
-	@trap '$(MAKE) smoke-stop' EXIT; \
-		MOBUX_URL=http://127.0.0.1:$(MOBUX_SMOKE_PORT) \
-		MOBUX_DATA_DIR=$(MOBUX_SMOKE_DATA) \
-		MOBUX_USER=smoke MOBUX_PASS=00000 \
-		npx playwright test test/read-mode-scrollback.spec.cjs test/background-resume.spec.cjs
+test-read-mode-scrollback: build
+	@$(TEST_RUN) test npx playwright test test/read-mode-scrollback.spec.cjs test/background-resume.spec.cjs
 
 # Read mode's live loop (issue #236): the mount fetch, the cursored refresh,
 # the hidden-tab stop, the single-flight guard and the error strip — driven
@@ -476,39 +351,24 @@ test-read-mode-scrollback:
 # tmux+bash/zsh session through the real endpoint. Runs as part of
 # `make test-spa`; standalone here for local iteration.
 .PHONY: test-read-mode
-test-read-mode:
-	@$(MAKE) smoke-start
-	@trap '$(MAKE) smoke-stop' EXIT; \
-		MOBUX_URL=http://127.0.0.1:$(MOBUX_SMOKE_PORT) \
-		MOBUX_DATA_DIR=$(MOBUX_SMOKE_DATA) \
-		MOBUX_USER=smoke MOBUX_PASS=00000 \
-		npx playwright test test/read-mode.spec.cjs
+test-read-mode: build
+	@$(TEST_RUN) test npx playwright test test/read-mode.spec.cjs
 
 # Conversation history endpoint (issues #220, #233): the recording path
 # against a real tmux+bash/zsh session, and the paging contract — offset
 # cursor, tail, byte-bounded pages — against a seeded log. Runs as part of
 # `make test-spa`; standalone here for local iteration.
 .PHONY: test-session-history
-test-session-history:
-	@$(MAKE) smoke-start
-	@trap '$(MAKE) smoke-stop' EXIT; \
-		MOBUX_URL=http://127.0.0.1:$(MOBUX_SMOKE_PORT) \
-		MOBUX_DATA_DIR=$(MOBUX_SMOKE_DATA) \
-		MOBUX_USER=smoke MOBUX_PASS=00000 \
-		npx playwright test test/session-history.spec.cjs
+test-session-history: build
+	@$(TEST_RUN) test npx playwright test test/session-history.spec.cjs
 
 # Renderer conformance (issue #207, D10): one spec exercises the explicit
 # renderer interface (R1–R16) against BOTH adapters via the xterm/sterk
 # Playwright projects. A renderer is conformant when this suite is green on its
 # project. Same isolated smoke instance as the rest of the suite.
 .PHONY: test-conformance
-test-conformance:
-	@$(MAKE) smoke-start
-	@trap '$(MAKE) smoke-stop' EXIT; \
-		MOBUX_URL=http://127.0.0.1:$(MOBUX_SMOKE_PORT) \
-		MOBUX_DATA_DIR=$(MOBUX_SMOKE_DATA) \
-		MOBUX_USER=smoke MOBUX_PASS=00000 \
-		npx playwright test test/conformance.spec.cjs
+test-conformance: build
+	@$(TEST_RUN) test npx playwright test test/conformance.spec.cjs
 
 # Fleet e2e (issue #176 phase 4): emulated fleet of throwaway sshd+tmux
 # "nodes", each its own podman container (test/fleet/node.cjs,
@@ -520,16 +380,11 @@ test-conformance:
 # but the hub needs the built binary and embedded SPA, hence `build`.
 .PHONY: test-fleet
 test-fleet: build
-	npx playwright test test/fleet
+	@$(TEST_RUN) fleet npx playwright test test/fleet
 
 .PHONY: test-e2e
-test-e2e:
-	@$(MAKE) smoke-start
-	@trap '$(MAKE) smoke-stop' EXIT; \
-		MOBUX_URL=http://127.0.0.1:$(MOBUX_SMOKE_PORT) \
-		MOBUX_DATA_DIR=$(MOBUX_SMOKE_DATA) \
-		MOBUX_USER=smoke MOBUX_PASS=00000 \
-		npx playwright test
+test-e2e: build
+	@$(TEST_RUN) test npx playwright test
 
 # ---------------------------------------------------------------------------
 # podman-*: containerised mobux instance for full test isolation. Each run
@@ -551,19 +406,8 @@ podman-stop:
 	-@podman rm -f $(PODMAN_NAME) >/dev/null 2>&1 && echo "stopped $(PODMAN_NAME)" || echo "not running"
 
 podman-test: podman-build
-	-@podman rm -f $(PODMAN_NAME) >/dev/null 2>&1
-	@podman run -d --name $(PODMAN_NAME) -p $(PODMAN_PORT):8080 \
-		-e MOBUX_AUTH_USER=test -e MOBUX_PIN=00000 \
-		$(PODMAN_IMAGE) >/dev/null
-	@trap 'podman rm -f $(PODMAN_NAME) >/dev/null 2>&1' EXIT; \
-		for i in $$(seq 1 30); do \
-			if curl -fsS -u test:00000 -o /dev/null http://localhost:$(PODMAN_PORT)/ 2>/dev/null; then break; fi; \
-			sleep 0.5; \
-		done; \
-		MOBUX_URL=http://localhost:$(PODMAN_PORT) \
-		MOBUX_USER=test MOBUX_PASS=00000 \
-		MOBUX_TEST_TMUX="podman exec $(PODMAN_NAME) tmux" \
-		npx playwright test
+	@PODMAN_IMAGE=$(PODMAN_IMAGE) MOBUX_SMOKE_PORT=$(PODMAN_PORT) \
+		$(TEST_RUN) podman npx playwright test
 
 # ---------------------------------------------------------------------------
 # twa: build the signed TWA APK + matching assetlinks.json for MOBUX_DOMAIN.

@@ -1,7 +1,9 @@
 const { test, expect, sterkOnly } = require("./fixtures.cjs");
 const { execSync } = require("child_process");
+const fs = require("fs");
+const path = require("path");
 
-const BASE = process.env.MOBUX_URL || "https://localhost:5151";
+const BASE = process.env.MOBUX_URL;
 const USER = process.env.MOBUX_USER || "";
 const PASS = process.env.MOBUX_PASS || "";
 const AUTH =
@@ -16,13 +18,11 @@ const {
   waitForClientAttached,
 } = require("./lib/tmux.cjs");
 
-// Runs against a dedicated tmux server (`tmux -L $MOBUX_SMOKE_TMUX`, default mobux-test) so tests
+// Runs against this run's own tmux server (`tmux -L $MOBUX_SMOKE_TMUX`) so tests
 // never touch the host's default tmux server — see test/lib/tmux.cjs for
 // the isolation guarantees. Override with `MOBUX_TEST_TMUX` to target a
-// containerized mobux's tmux server, e.g.
-// `MOBUX_TEST_TMUX="podman exec mobux-podman tmux"` for `make podman-test`.
-const SANDBOX_HOME = process.env.MOBUX_TEST_HOME || "/tmp/mobux-smoke/home";
-const SHELL_ENV = `-e HISTFILE=/dev/null -e HOME=${SANDBOX_HOME}`;
+// containerized mobux's tmux server, as `make podman-test` does.
+const { DATA_DIR, SANDBOX_HOME, SHELL_ENV } = require("./lib/run.cjs");
 const tmux = createTmuxRunner(SMOKE_TMUX_SOCKET);
 
 test.use({
@@ -1303,27 +1303,18 @@ test("OSC 133 ; A marks lines without a sigil as prompts", async ({ page }) => {
 //     'required' to 'nice-to-have'.
 //
 // Setup pretends the user has never run the installer:
-//   - Empty $HOME, no .bashrc / .zshrc / .config/fish.
+//   - No .bashrc in the server's HOME.
 //   - mobux creates the tmux session via its own API.
 //   - Reader must observe OSC 133 the first time the prompt redraws.
 test("OSC 133 works out of the box for mobux-created sessions (no installer)", async ({
   page,
 }) => {
   const OOTB_SESSION = `${SESSION}-ootb`;
-  const OOTB_HOME = "/tmp/mobux-ootb-home";
+  const rcPath = path.join(SANDBOX_HOME, ".bashrc");
 
-  // Clean slate: empty HOME, no shell integration anywhere.
-  execSync(`rm -rf ${OOTB_HOME} && mkdir -p ${OOTB_HOME}`);
-  // Sanity-assert no FENCE in the empty home before we proceed.
-  expect(
-    execSync(`grep -rl 'mobux OSC 133' ${OOTB_HOME} 2>/dev/null || true`)
-      .toString()
-      .trim(),
-  ).toBe("");
+  // Clean slate: no shell integration in the server's HOME.
+  fs.rmSync(rcPath, { force: true });
 
-  // Make sure mobux's tmux server uses this clean HOME for new shells.
-  // (Layer 1 of the fix is responsible for actually wiring this up;
-  // the test only asserts the observable outcome.)
   try {
     tmux(`kill-session -t ${OOTB_SESSION}`);
   } catch (_) {}
@@ -1376,12 +1367,7 @@ test("OSC 133 works out of the box for mobux-created sessions (no installer)", a
 
     // And the user's $HOME must remain untouched — mobux must NOT
     // silently install the snippet to ~/.bashrc as a side effect.
-    const homeAfter = execSync(
-      `grep -rl 'mobux OSC 133' ${OOTB_HOME} 2>/dev/null || true`,
-    )
-      .toString()
-      .trim();
-    expect(homeAfter).toBe("");
+    expect(fs.existsSync(rcPath)).toBe(false);
   } finally {
     try {
       tmux(`kill-session -t ${OOTB_SESSION}`);
@@ -2104,7 +2090,6 @@ async function storedDefaultView(page) {
 // built-in sqlite is behind a flag on the Node 22 CI runs and stable after, and
 // the flag is accepted by every version that has the module, so pass it always.
 const { execFileSync } = require("child_process");
-const SMOKE_DATA_DIR = process.env.MOBUX_DATA_DIR || "/tmp/mobux-smoke";
 
 function writeStoredDefaultView(value) {
   execFileSync(
@@ -2120,7 +2105,7 @@ function writeStoredDefaultView(value) {
         'db.prepare("UPDATE ui_preferences SET default_view = ? WHERE id = 1")' +
         ".run(process.argv[2]);" +
         "db.close();",
-      `${SMOKE_DATA_DIR}/mobux.db`,
+      `${DATA_DIR}/mobux.db`,
       value,
     ],
     { stdio: "pipe" },
@@ -2990,8 +2975,6 @@ test("theme picker swaps Terminal.colors[2] and #reader --ansi-2 live", async ({
 test("shell integration: status, install, and uninstall round-trip", async ({
   page,
 }) => {
-  const fs = require("fs");
-  const path = require("path");
   const rcPath = path.join(SANDBOX_HOME, ".bashrc");
   const FENCE_OPEN = "# >>> mobux OSC 133 (managed) >>>";
   const FENCE_CLOSE = "# <<< mobux OSC 133 (managed) <<<";
