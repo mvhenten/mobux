@@ -1168,7 +1168,7 @@ test("soft keyboard: resizes-content contract keeps input bar and bottom rows vi
 
   const marker = `MOBUX_167_${Math.floor(Math.random() * 1e9)}`;
   await page.evaluate(
-    (m) => window.__mobuxView.send(`seq 1 200\recho ${m}\r`),
+    (m) => window.__mobuxView.send(`seq -f row-%g 200\recho ${m}\r`),
     marker,
   );
   await expect
