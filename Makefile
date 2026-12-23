@@ -189,10 +189,7 @@ smoke-logs:
 test: test-e2e
 
 # Run the playwright suite against an isolated smoke instance instead of
-# the long-running `make start` server. Always tears down on exit so a
-# failed test doesn't leak a smoke process. Tmux is still shared with
-# the host (smoke creates real `mobux-smoke` sessions); for full
-# isolation see the podman follow-up.
+# the long-running `make start` server.
 .PHONY: test-smoke
 test-smoke: build
 	@$(TEST_RUN) test npx playwright test test/smoke.spec.cjs

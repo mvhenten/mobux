@@ -31,7 +31,8 @@ Makefile targets and the `:5151` unit set. The whole frontend is embedded in the
   export MOBUX_PIN=12345
   ```
 - **Dev/experimental builds run on a different port, never `:5151`.** Quick
-  throwaway: `make smoke-start` (→ `:8281`). A persistent, installable dev
+  throwaway: `make smoke-start` (→ `:8281`). Side by side with another
+  checkout, give each its own `MOBUX_SMOKE_PORT`. A persistent, installable dev
   instance: `cargo install --git … --root ~/.local/mobux-dev` run on `:5152`
   with its own `MOBUX_DATA_DIR` — see DEPLOY.md → *Installable dev instance*.
   Port map: `:5151` prod · `:5152` dev · `:8281` smoke/test.
@@ -41,6 +42,9 @@ Makefile targets and the `:5151` unit set. The whole frontend is embedded in the
   result. Only `*.map` source maps stay gitignored.
 - CI (`check` + `e2e`) runs on every PR and is required to merge — don't bypass
   it. The full suite runs against an isolated smoke instance (`make test-smoke`).
+- Start the specs through `make`. `test/run.sh` gives each run its own server,
+  data directory (`.tmp/test-runs/`), tmux socket and login, and the suite
+  refuses any other server. `make smoke-sweep` cleans up what a killed run left.
 
 ## Handling uploads from the phone (incl. audio transcription)
 

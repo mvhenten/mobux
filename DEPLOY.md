@@ -650,10 +650,14 @@ builds on a **different port**, detached.
 **Quick, throwaway test** (ephemeral, isolated, torn down after):
 
 ```bash
-make smoke-start        # throwaway instance on :8281 (HTTP, isolated data dir)
+make smoke-start        # throwaway instance on :8281 (HTTP, isolated data dir); prints its login
 make smoke-stop
-make test-smoke         # full Playwright suite against the smoke instance
+make smoke-sweep        # clean up what killed test runs in this checkout left behind
+make test-smoke         # full Playwright suite against its own smoke instance
 ```
+
+Set `MOBUX_SMOKE_PORT` to run several at once. Each also uses the ports 1000,
+2000, 3000 and 4000 above it.
 
 The `make run` / `make start` / `make restart` targets bind `:5151` directly
 and will collide with the systemd service — use them only on a host where
