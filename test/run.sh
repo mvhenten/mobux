@@ -8,13 +8,14 @@
 #   test/run.sh status | sweep       show runs, clean up the interrupted ones
 #
 # A run is a directory under .tmp/test-runs with a random name. That name is the
-# user its server lets in, its tmux socket and its container; the path is on the
-# command line of every mobux it starts. Cleaning up goes by those alone.
+# user its server lets in, its tmux socket and the label on its containers; the
+# path is on the command line of every mobux it starts. Cleaning up goes by those
+# alone.
 #
 # A run is alive while its directory is locked. The kernel drops the lock when
 # the holder dies, so what a crash or `kill -9` leaves behind is recognised.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd -P "$(dirname "$0")/.." # one path for a checkout, also through a symlink
 
 # tmux would follow these to another server, or to another socket directory.
 unset TMUX TMUX_PANE TMUX_TMPDIR
@@ -33,15 +34,20 @@ mobux_pids() {
     index($0, ENVIRON["MATCH"]) == 1 { print pid }'
 }
 
+# Stops at the first thing it cannot remove and keeps the directory, so that a
+# later sweep finds the run again.
 remove_run() {
-  local run=$1 id pids cid socket
+  local run=$1 id pids socket
   id=$(basename "$run")
   pids=$(mobux_pids "$run")
   # shellcheck disable=SC2086
-  [ -z "$pids" ] || kill -KILL $pids
-  while read -r cid; do
-    podman rm --force --time 0 --ignore --cidfile "$cid" >/dev/null
-  done < <(find "$run" -name '*.cid')
+  [ -z "$pids" ] || kill -KILL $pids || return
+  # podman makes the cid file before the container, and writes the id into it
+  # later: the file says that there may be containers, the label says which.
+  if [ -n "$(find "$run" -name '*.cid')" ]; then
+    podman ps --all --quiet --filter "label=mobux-run=$id" |
+      xargs --no-run-if-empty podman rm --force --time 0 --ignore >/dev/null || return
+  fi
   for socket in "/tmp/tmux-$UID/$id"*; do
     tmux -S "$socket" kill-server 2>/dev/null || true # its server may be gone
     rm -f "$socket"
@@ -53,13 +59,17 @@ remove_run() {
 
 # Call with $RUNS locked: a run is made and locked under that same lock.
 sweep() {
-  local run
+  local run failed=0
   for run in "$RUNS"/mobux-*; do
-    if [ -d "$run" ] && flock --nonblock "$run" true; then
-      remove_run "$run"
+    [ -d "$run" ] && flock --nonblock "$run" true || continue
+    if remove_run "$run"; then
       echo "cleaned up interrupted run $run"
+    else
+      echo "warning: could not clean up interrupted run $run" >&2
+      failed=1
     fi
   done
+  return "$failed"
 }
 
 close_run() {
@@ -77,7 +87,7 @@ close_run() {
 open_run() {
   exec 8<"$RUNS"
   flock 8
-  sweep
+  sweep || true # its warning is enough; this run has nothing to do with it
   RUN=$(mktemp -d "$RUNS/$1-$PORT-XXXXXX")
   exec 9<"$RUN"
   flock 9
@@ -153,11 +163,14 @@ start_server() {
 start_container() {
   export_server
   export MOBUX_TEST_TMUX="podman exec $ID tmux"
-  podman run --detach --name "$ID" --cidfile "$RUN/server.cid" \
+  # Without the lock: podman's monitor keeps what it inherits for as long as the
+  # container lives.
+  podman run --detach --name "$ID" --label "mobux-run=$ID" \
+    --cidfile "$RUN/server.cid" \
     --publish "127.0.0.1:$PORT:8080" --volume "$RUN:$RUN" \
     --env HOME="$RUN/home" --env MOBUX_DATA_DIR="$RUN" \
     --env MOBUX_AUTH_USER="$ID" --env MOBUX_PIN="$MOBUX_PASS" \
-    "$PODMAN_IMAGE" >/dev/null
+    "$PODMAN_IMAGE" >/dev/null 9<&-
   wait_for_server
 }
 

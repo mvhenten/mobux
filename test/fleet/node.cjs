@@ -111,7 +111,9 @@ async function startNode({ name = "node" } = {}) {
       "-d",
       "--name",
       container,
-      // test/run.sh removes the container by this file when stop() never runs.
+      // test/run.sh removes the container by these when stop() never runs.
+      "--label",
+      `mobux-run=${process.env.MOBUX_SMOKE_TMUX}`,
       "--cidfile",
       path.join(dir, "node.cid"),
       "-p",
