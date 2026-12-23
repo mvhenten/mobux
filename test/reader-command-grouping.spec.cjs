@@ -3,12 +3,27 @@
 // one reader block, with a muted pass/fail chip for the exit status. Without
 // C/D markers the reader falls back to today's heuristic blocks unchanged.
 //
-// Drives reader.js's real render pipeline (createReader + term-tokenizer's
-// tokenize) with a synthetic document snapshot instead of a live tmux/PTY
-// session — same approach as reader-font.spec.cjs (issue #218) — so this
-// stays decoupled from the terminal engine and OSC 133 attribution.
+// The synthetic tests drive reader.js's real render pipeline (createReader +
+// term-tokenizer's tokenize) with a document snapshot instead of a live
+// tmux/PTY session — same approach as reader-font.spec.cjs (issue #218) — so
+// they stay decoupled from the terminal engine and OSC 133 attribution. The
+// real-shell tests at the end cover the join those snapshots take as given:
+// the engine producing `D;<code>|A` from a live tmux byte stream (issue #228).
 
+const fs = require("fs");
+const path = require("path");
 const { test, expect } = require("./fixtures.cjs");
+const {
+  createTmuxRunner,
+  SMOKE_TMUX_SOCKET,
+  waitForClientAttached,
+} = require("./lib/tmux.cjs");
+const { resolveFishCommand } = require("./lib/fish.cjs");
+
+const tmux = createTmuxRunner(SMOKE_TMUX_SOCKET);
+const SANDBOX_HOME = process.env.MOBUX_TEST_HOME || "/tmp/mobux-smoke/home";
+const SHELL_ENV = `-e HISTFILE=/dev/null -e HOME=${SANDBOX_HOME}`;
+const PROMPT = "mobuxtest: ";
 
 const BASE = process.env.MOBUX_URL || "https://localhost:5151";
 const APP = `${BASE}/app`;
@@ -167,4 +182,127 @@ test("reader: falls back to heuristic blocks when OSC 133 is not installed", asy
   expect(result.commandCount).toBe(0);
   expect(result.promptCount).toBe(2);
   expect(result.textCount).toBe(1);
+});
+
+// Runs `body` against the reader over a real shell with the snippet
+// installed, in a real tmux session. `body` gets `run(command)`, which types
+// a command into the pane, and `commands()`, the reader's command blocks.
+async function withShellSession(
+  page,
+  { shell, rcPath, seedRc, shellCommand },
+  body,
+) {
+  const session = `grouping-${shell}-${process.pid}-${Date.now()}`;
+  const integration = async (action) => {
+    const res = await page.request.post(
+      `${BASE}/api/shell-integration/${action}`,
+      { data: { shell } },
+    );
+    expect(res.ok()).toBeTruthy();
+  };
+
+  await integration("uninstall");
+  fs.mkdirSync(path.dirname(rcPath), { recursive: true });
+  fs.writeFileSync(rcPath, seedRc);
+  await integration("install");
+  tmux(`new-session -d -s ${session} ${SHELL_ENV} ${shellCommand}`);
+  const promptDrawn = (n) =>
+    expect
+      .poll(
+        () =>
+          tmux(`capture-pane -p -t ${session}`).toString().split(PROMPT.trim())
+            .length - 1,
+      )
+      .toBe(n);
+  try {
+    await promptDrawn(1);
+    await page.goto(`${APP}#/s/${session}`, { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() => window.__mobuxView?.test);
+    await waitForClientAttached(tmux, session);
+    await page.evaluate(() => window.__mobuxView.swap("reader"));
+
+    const run = (command) => tmux(`send-keys -t ${session} '${command}' Enter`);
+    const commands = () =>
+      page.evaluate(() => {
+        window.__mobuxView.test.readerForceRender();
+        return Array.from(
+          document.querySelectorAll("#reader .rb-command"),
+          (el) => ({
+            // Without the speak button's glyph.
+            command: el
+              .querySelector(".rb-command-line")
+              .textContent.replace("▶", "")
+              .trim(),
+            output: Array.from(
+              el.querySelectorAll(".rb-command-output .rb-line"),
+              (l) => l.textContent.trim(),
+            ),
+            status: el.querySelector(".rb-command-status")?.textContent.trim(),
+          }),
+        );
+      });
+
+    // The first prompt drew before the browser attached, so its marker is
+    // lost; this gets the shell to one that has it.
+    run("true");
+    await promptDrawn(2);
+    await body({ run, commands });
+  } finally {
+    tmux(`kill-session -t ${session}`);
+    await integration("uninstall");
+  }
+}
+
+test("reader: real tmux+fish renders one block per command with its output and exit status", async ({
+  page,
+}) => {
+  await withShellSession(
+    page,
+    {
+      shell: "fish",
+      rcPath: `${SANDBOX_HOME}/.config/fish/config.fish`,
+      seedRc: `function fish_prompt; echo -n "${PROMPT}"; end\nfunction fish_greeting; end\n`,
+      shellCommand: resolveFishCommand(),
+    },
+    async ({ run, commands }) => {
+      const expected = [];
+      for (const [command, output, status] of [
+        ["echo hello", ["hello"], "✓"],
+        ["false", [], "✗ 1"],
+        ["seq 3", ["1", "2", "3"], "✓"],
+      ]) {
+        run(command);
+        expected.push({ command: PROMPT + command, output, status });
+        await expect.poll(commands, { timeout: 8000 }).toEqual(expected);
+      }
+    },
+  );
+});
+
+// tmux forwards bash's markers ahead of text it read along with them, which
+// leaves many a command ungrouped or grouped with the next, so the command
+// runs until one shows its chip. A broken join never shows one.
+test("reader: real tmux+bash shows a failed command's exit status", async ({
+  page,
+}) => {
+  await withShellSession(
+    page,
+    {
+      shell: "bash",
+      rcPath: `${SANDBOX_HOME}/.bashrc`,
+      seedRc: `PS1='${PROMPT}'\n`,
+      shellCommand: "bash",
+    },
+    async ({ run, commands }) => {
+      await expect(async () => {
+        run("false");
+        await expect.poll(commands, { timeout: 300 }).toContainEqual(
+          expect.objectContaining({
+            command: `${PROMPT}false`,
+            status: "✗ 1",
+          }),
+        );
+      }).toPass({ timeout: 20000, intervals: [100] });
+    },
+  );
 });

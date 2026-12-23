@@ -99,7 +99,9 @@ pub const FENCE_CLOSE: &str = "# <<< mobux OSC 133 (managed) <<<";
 // reasonable effort, this residual zsh race is accepted and covered by a
 // retrying real-tmux test (test/spa.spec.cjs) rather than chased further
 // here — see that test's comment for the measured rate and the tradeoff.
-pub const CURRENT_VERSION: u32 = 4;
+//
+// v5: fish's markers keep their place in the output — see `FISH_SNIPPET`.
+pub const CURRENT_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -166,22 +168,30 @@ else
     precmd()  { print -Pn '\\e]133;D;'$?'\\a\\e]133;A\\a' }
 fi";
 
-pub const FISH_SNIPPET: &str = "if test -n \"$TMUX\"
+// Fish snippet. Fish has no PS0/PS1 to embed markers in, only events, so each
+// marker is a write of its own, and tmux forwards an envelope ahead of any
+// text it read along with it: C overtook the command echo and D the last
+// lines of output. `\e[X` (erase one character, on a line fish has just
+// started or cleared) makes tmux flush that text first, so each marker lands
+// where fish wrote it. `$status` still holds the command's exit code at the
+// prompt, so D rides A's envelope there, on the prompt's row.
+//
+// `fish_postexec` also emits D bare. tmux does not forward that one; it ends
+// the output in the session history, which reads the pane itself, before fish
+// draws its missing-newline mark.
+pub const FISH_SNIPPET: &str = "function __mobux_osc133_postexec --on-event fish_postexec
+    printf '\\e]133;D;%s\\a' $status
+end
+if test -n \"$TMUX\"
     function __mobux_osc133_preexec --on-event fish_preexec
-        printf '\\ePtmux;\\e\\e]133;C\\a\\e\\\\'
-    end
-    function __mobux_osc133_postexec --on-event fish_postexec
-        printf '\\ePtmux;\\e\\e]133;D;%s\\a\\e\\\\' $status
+        printf '\\e[X\\ePtmux;\\e\\e]133;C\\a\\e\\\\'
     end
     function __mobux_osc133_prompt --on-event fish_prompt
-        printf '\\ePtmux;\\e\\e]133;A\\a\\e\\\\'
+        printf '\\e[X\\ePtmux;\\e\\e]133;D;%s\\a\\e\\e]133;A\\a\\e\\\\' $status
     end
 else
     function __mobux_osc133_preexec --on-event fish_preexec
         printf '\\e]133;C\\a'
-    end
-    function __mobux_osc133_postexec --on-event fish_postexec
-        printf '\\e]133;D;%s\\a' $status
     end
     function __mobux_osc133_prompt --on-event fish_prompt
         printf '\\e]133;A\\a'
@@ -569,13 +579,12 @@ mod tests {
         }
     }
 
-    /// CURRENT_VERSION must bump to 4 when zsh's D+A marker moves into
-    /// PROMPT, otherwise existing v3 installs (which still emit D+A from a
-    /// lone precmd() write) would be reported as "installed" and never
-    /// re-installed.
+    /// CURRENT_VERSION must bump whenever a snippet changes (v5: fish),
+    /// otherwise existing installs of the old text would be reported as
+    /// "installed" and never re-installed.
     #[test]
-    fn current_version_is_v4_for_zsh_prompt_embedded_marker() {
-        assert_eq!(CURRENT_VERSION, 4);
+    fn current_version_is_v5_for_fish_flushed_markers() {
+        assert_eq!(CURRENT_VERSION, 5);
     }
 
     /// v4 regression: zsh's D+A marker must ride the same write as the

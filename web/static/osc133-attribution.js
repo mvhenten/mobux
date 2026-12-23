@@ -59,6 +59,10 @@ const CSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]/y;
 // Any OSC sequence (window title, OSC 133 of any kind, …), BEL- or
 // ST-terminated. Sticky, same reason.
 const OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/y;
+// A charset designation, `ESC ( B`: tmux resets with one right after every
+// envelope it forwards, before it puts the cursor back. Its final byte is no
+// text. Sticky, same reason.
+const CHARSET_RE = /\x1b[ -/]+[0-~]/y;
 
 function isSkippableControl(code) {
   // BEL, BS, NUL, SO, SI, VT, FF — control bytes that don't print a glyph
@@ -137,6 +141,11 @@ export function scanForNextAAndCandidate(text, start) {
           return { candidateEnd, nextAEnd: -1 };
         }
         i += osc[0].length;
+        continue;
+      }
+      CHARSET_RE.lastIndex = i;
+      if (CHARSET_RE.test(text)) {
+        i = CHARSET_RE.lastIndex;
         continue;
       }
       // An introduced-but-not-yet-terminated CSI/OSC, or a lone ESC at the

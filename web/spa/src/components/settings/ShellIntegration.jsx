@@ -30,7 +30,7 @@ const SHELLS = [
     id: "fish",
     rc: "~/.config/fish/config.fish",
     snippet:
-      "if test -n \"$TMUX\"\n    function __mobux_osc133_preexec --on-event fish_preexec\n        printf '\\ePtmux;\\e\\e]133;C\\a\\e\\\\'\n    end\n    function __mobux_osc133_postexec --on-event fish_postexec\n        printf '\\ePtmux;\\e\\e]133;D;%s\\a\\e\\\\' $status\n    end\n    function __mobux_osc133_prompt --on-event fish_prompt\n        printf '\\ePtmux;\\e\\e]133;A\\a\\e\\\\'\n    end\nelse\n    function __mobux_osc133_preexec --on-event fish_preexec\n        printf '\\e]133;C\\a'\n    end\n    function __mobux_osc133_postexec --on-event fish_postexec\n        printf '\\e]133;D;%s\\a' $status\n    end\n    function __mobux_osc133_prompt --on-event fish_prompt\n        printf '\\e]133;A\\a'\n    end\nend",
+      "function __mobux_osc133_postexec --on-event fish_postexec\n    printf '\\e]133;D;%s\\a' $status\nend\nif test -n \"$TMUX\"\n    function __mobux_osc133_preexec --on-event fish_preexec\n        printf '\\e[X\\ePtmux;\\e\\e]133;C\\a\\e\\\\'\n    end\n    function __mobux_osc133_prompt --on-event fish_prompt\n        printf '\\e[X\\ePtmux;\\e\\e]133;D;%s\\a\\e\\e]133;A\\a\\e\\\\' $status\n    end\nelse\n    function __mobux_osc133_preexec --on-event fish_preexec\n        printf '\\e]133;C\\a'\n    end\n    function __mobux_osc133_prompt --on-event fish_prompt\n        printf '\\e]133;A\\a'\n    end\nend",
   },
 ];
 

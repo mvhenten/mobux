@@ -635,7 +635,7 @@ pub async fn new_session(
 /// Prepare a shell command that will emit OSC 133 out-of-the-box.
 /// For bash: creates a temp rcfile that sources user's ~/.bashrc then adds snippet.
 /// For zsh: creates a ZDOTDIR with .zshrc that sources user's ~/.zshrc then adds snippet.
-/// For fish: uses -C flag to inject commands inline.
+/// For fish: writes the snippet to a file that `-C` sources after config.fish.
 fn prepare_shell_with_osc133(data_dir: &Path, shell: Shell, shell_path: &str) -> Result<String> {
     let shell_init_dir = data_dir.join("shell-init");
     fs::create_dir_all(&shell_init_dir)
@@ -644,7 +644,7 @@ fn prepare_shell_with_osc133(data_dir: &Path, shell: Shell, shell_path: &str) ->
     match shell {
         Shell::Bash => prepare_bash_rcfile(&shell_init_dir, shell_path),
         Shell::Zsh => prepare_zsh_zdotdir(&shell_init_dir, shell_path),
-        Shell::Fish => prepare_fish_command(shell_path),
+        Shell::Fish => prepare_fish_command(&shell_init_dir, shell_path),
     }
 }
 
@@ -756,12 +756,17 @@ precmd() { _mobux_activate_osc133 }
     ))
 }
 
-fn prepare_fish_command(shell_path: &str) -> Result<String> {
-    // For fish, we can use -C to run commands before the prompt
-    // This is more complex because we need to wrap the user's prompt
-    // For now, just return the plain shell; fish support can be added later
-    // The OOTB test only exercises bash anyway
-    Ok(shell_path.to_string())
+fn prepare_fish_command(shell_init_dir: &Path, shell_path: &str) -> Result<String> {
+    let init_path = shell_init_dir.join("mobux.fish");
+    fs::write(&init_path, rcfile_snippet(Shell::Fish))
+        .with_context(|| format!("writing {}", init_path.display()))?;
+
+    // `-C` runs after the user's own config.fish.
+    Ok(format!(
+        "{} -C \"source '{}'\"",
+        shell_path,
+        init_path.display()
+    ))
 }
 
 fn home_dir() -> Result<PathBuf> {
