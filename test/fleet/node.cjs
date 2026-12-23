@@ -104,6 +104,9 @@ async function startNode({ name = "node" } = {}) {
     .randomBytes(4)
     .toString("hex")}`;
 
+  // When stop() never runs, test/run.sh sees this file and removes every
+  // container with the run's label.
+  fs.writeFileSync(path.join(DATA_DIR, "containers"), "");
   execFileSync(
     "podman",
     [
@@ -111,11 +114,8 @@ async function startNode({ name = "node" } = {}) {
       "-d",
       "--name",
       container,
-      // test/run.sh removes the container by these when stop() never runs.
       "--label",
       `mobux-run=${process.env.MOBUX_SMOKE_TMUX}`,
-      "--cidfile",
-      path.join(dir, "node.cid"),
       "-p",
       "127.0.0.1::22",
       "-v",

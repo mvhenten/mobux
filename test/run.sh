@@ -42,9 +42,8 @@ remove_run() {
   pids=$(mobux_pids "$run")
   # shellcheck disable=SC2086
   [ -z "$pids" ] || kill -KILL $pids || return
-  # podman makes the cid file before the container, and writes the id into it
-  # later: the file says that there may be containers, the label says which.
-  if [ -n "$(find "$run" -name '*.cid')" ]; then
+  # Written before a run's first container. Other runs do not need podman to work.
+  if [ -e "$run/containers" ]; then
     podman ps --all --quiet --filter "label=mobux-run=$id" |
       xargs --no-run-if-empty podman rm --force --time 0 --ignore >/dev/null || return
   fi
@@ -61,7 +60,8 @@ remove_run() {
 sweep() {
   local run failed=0
   for run in "$RUNS"/mobux-*; do
-    [ -d "$run" ] && flock --nonblock "$run" true || continue
+    [ -d "$run" ] || continue
+    flock --nonblock "$run" true || continue
     if remove_run "$run"; then
       echo "cleaned up interrupted run $run"
     else
@@ -163,10 +163,10 @@ start_server() {
 start_container() {
   export_server
   export MOBUX_TEST_TMUX="podman exec $ID tmux"
+  : >"$RUN/containers"
   # Without the lock: podman's monitor keeps what it inherits for as long as the
   # container lives.
   podman run --detach --name "$ID" --label "mobux-run=$ID" \
-    --cidfile "$RUN/server.cid" \
     --publish "127.0.0.1:$PORT:8080" --volume "$RUN:$RUN" \
     --env HOME="$RUN/home" --env MOBUX_DATA_DIR="$RUN" \
     --env MOBUX_AUTH_USER="$ID" --env MOBUX_PIN="$MOBUX_PASS" \
