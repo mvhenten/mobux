@@ -1,11 +1,13 @@
 // mic-overlay.js — full-viewport recording / fault overlay for dictation.
 //
-// Five states:
+// Six states:
 //   RECORDING   — waveform canvas, running timer, primary Submit (stop +
 //                 transcribe + submit in one tap) plus Pause/Resume/Stop/Cancel
 //                 (Stop still routes through the preview below, for editing)
 //   TRANSCRIBING — spinner, no buttons
 //   REVIEW      — returned text (or "Nothing captured"), Retry/Submit or Retry/Dismiss
+//   ELSEWHERE   — a recording made for another terminal is waiting: open that
+//                 terminal, use it here, not now, or discard
 //   FAULT       — human error message, Retry + optional install/start flow.
 //                 If reached with captured audio still pending, Retry re-sends
 //                 that audio instead of forcing a fresh recording. A pre-record
@@ -196,6 +198,8 @@ function ensureStyles() {
   0%, 100% { box-shadow: 0 0 0 0 rgba(176, 106, 106, 0.5); }
   50%      { box-shadow: 0 0 0 9px rgba(176, 106, 106, 0); }
 }
+#mobux-mic-overlay .mo-action-area { text-align: center; }
+#mobux-mic-overlay .mo-note { margin: 12px auto; }
 #mobux-mic-overlay .mo-action {
   display: inline-block;
   padding: 8px 20px;
@@ -305,7 +309,7 @@ function pad(n) {
   return String(n).padStart(2, '0');
 }
 
-// createMicOverlay(handlers) → { showRecording(analyser), showTranscribing(), showReview(text), showFault(kind, extra, opts), dismiss() }
+// createMicOverlay(handlers) → { showRecording(analyser), showTranscribing(), showReview(text), showElsewhere(recording, handlers), showFault(kind, extra, opts), dismiss() }
 //   handlers = { onStop, onFastSubmit, onPause, onResume, onCancel, onRetry,
 //                onFaultRetry, onSubmit, onDismiss, retryTranscription }
 //   onRetry       — REVIEW state's Retry: discard and record again.
@@ -511,8 +515,15 @@ export function createMicOverlay(handlers) {
     });
   }
 
+  function noteEl(note) {
+    const el = document.createElement('div');
+    el.className = 'mo-detail mo-note';
+    el.textContent = note;
+    return el;
+  }
+
   // ── TRANSCRIBING state ───────────────────────────────────────────────
-  function showTranscribing() {
+  function showTranscribing(note) {
     stopRaf();
     if (timerHandle) { clearInterval(timerHandle); timerHandle = null; }
     if (root) { root.remove(); root = null; }
@@ -530,11 +541,14 @@ export function createMicOverlay(handlers) {
 
     root.appendChild(spinner);
     root.appendChild(statusEl);
+    if (note) root.appendChild(noteEl(note));
     document.body.appendChild(root);
   }
 
   // ── REVIEW state ─────────────────────────────────────────────────────
-  function showReview(text) {
+  // The caller's onSubmit closes the overlay, or shows it again with a `note`
+  // when the terminal did not take the text.
+  function showReview(text, note) {
     stopRaf();
     if (timerHandle) { clearInterval(timerHandle); timerHandle = null; }
     if (root) { root.remove(); root = null; }
@@ -575,7 +589,6 @@ export function createMicOverlay(handlers) {
       actionBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         if (typeof handlers.onSubmit === 'function') handlers.onSubmit(text);
-        dismiss();
       });
     }
 
@@ -589,7 +602,46 @@ export function createMicOverlay(handlers) {
 
     root.appendChild(statusEl);
     if (!isEmpty) root.appendChild(textBox);
+    if (note) root.appendChild(noteEl(note));
     root.appendChild(btnRow);
+    document.body.appendChild(root);
+  }
+
+  // ── ELSEWHERE state ──────────────────────────────────────────────────
+  // A recording made for another terminal is waiting. Only the user moves it
+  // here; "Not now" leaves it where it is.
+  function showElsewhere({ node, session }, { onUseHere, onLater }) {
+    teardown();
+    root = document.createElement('div');
+    root.id = 'mobux-mic-overlay';
+    root.className = 'fault elsewhere';
+    root.innerHTML =
+      '<div class="mo-title"></div>' +
+      '<div class="mo-action-area"></div>' +
+      '<div class="mo-btn-row"></div>';
+    root.querySelector('.mo-title').textContent =
+      `A recording made in ${session}${node ? ' on ' + node : ''} was not sent yet.`;
+
+    const open = document.createElement('a');
+    open.className = 'mo-action mo-open-terminal';
+    open.textContent = `Open ${session}`;
+    open.href = `#/s/${node ? encodeURIComponent(node) + '/' : ''}${encodeURIComponent(session)}`;
+    root.querySelector('.mo-action-area').appendChild(open);
+
+    const button = (label, onClick) => {
+      const btn = document.createElement('button');
+      btn.className = 'mo-btn';
+      btn.textContent = label;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        dismiss();
+        onClick();
+      });
+      root.querySelector('.mo-btn-row').appendChild(btn);
+    };
+    button('Use it here', onUseHere);
+    button('Not now', onLater);
+    button('✕ Discard', handlers.onDismiss);
     document.body.appendChild(root);
   }
 
@@ -600,6 +652,8 @@ export function createMicOverlay(handlers) {
   //   for the pre-record backend probe, where nothing has been captured yet).
   //   opts.onSubmitAudio — when set, adds a "Submit as audio file" action
   //   (used once audio HAS been captured but no backend can transcribe it).
+  //   opts.unsaved — { note, wav } when the browser could not store the
+  //   recording: says so and offers it as a download.
   function showFault(kind, extra, opts) {
     opts = opts || {};
     stopRaf();
@@ -694,6 +748,15 @@ export function createMicOverlay(handlers) {
       const audioArea = root.querySelector('.mo-action-area');
       audioArea.appendChild(audioBtn);
       audioArea.appendChild(audioHint);
+    }
+
+    if (opts.unsaved) {
+      const save = document.createElement('a');
+      save.className = 'mo-action mo-save-audio';
+      save.textContent = 'Save the recording to this device';
+      save.download = 'dictation.wav';
+      save.href = URL.createObjectURL(opts.unsaved.wav);
+      root.querySelector('.mo-action-area').append(noteEl(opts.unsaved.note), save);
     }
 
     const dismissFault = (e) => {
@@ -893,7 +956,9 @@ export function createMicOverlay(handlers) {
   async function startAndRetry(hint) {
     const began = Date.now();
     let warming = false;
-    for (;;) {
+    // Until the overlay this runs in is gone: whatever replaced it owns the
+    // recording now.
+    while (hint.isConnected) {
       const waited = Date.now() - began;
       if (waited > WARMING_CEILING_MS) break;
       if (!warming && waited > STARTING_GRACE_MS) break;
@@ -904,6 +969,7 @@ export function createMicOverlay(handlers) {
         const r = await fetch(u('api/stt/status'));
         data = await r.json();
       } catch (_) { continue; }
+      if (!hint.isConnected) return;
 
       if (data.reachable) {
         hint.textContent = 'Server ready. Retrying…';
@@ -934,6 +1000,7 @@ export function createMicOverlay(handlers) {
     showRecording,
     showTranscribing,
     showReview,
+    showElsewhere,
     showFault,
     dismiss,
     isOpen: () => root !== null,

@@ -370,15 +370,16 @@ export class TerminalEngine extends EventTarget {
     } catch (_) {}
   }
 
+  // Returns whether the data went out: nothing does while reconnecting.
   send(data) {
     this._sendWheels();
-    this._send(data);
+    return this._send(data);
   }
 
   _send(data) {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(data);
-    }
+    if (this.ws?.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(data);
+    return true;
   }
 
   // Full teardown for a same-document remount (terminal.js dispose()): no

@@ -1712,7 +1712,7 @@ async fn api_transcribe_part(
     state
         .clip_parts
         .put(q.clip, q.offset, &part)
-        .map_err(|e| AppError::bad_request(anyhow::anyhow!(e)))?;
+        .map_err(|(status, message)| AppError { status, message })?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -2441,7 +2441,12 @@ fn app_routes(state: AppState) -> Router {
                 clip_parts::CLIP_LIMIT_BYTES,
             )),
         )
-        .route("/transcribe/parts", post(api_transcribe_part))
+        .route(
+            "/transcribe/parts",
+            post(api_transcribe_part).layer(axum::extract::DefaultBodyLimit::max(
+                clip_parts::PART_LIMIT_BYTES,
+            )),
+        )
         .route("/api/push/vapid-public-key", get(api_push_vapid_public_key))
         .route(
             "/api/push/subscribe",
