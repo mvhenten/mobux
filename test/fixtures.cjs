@@ -11,8 +11,8 @@
 //
 // Only seeds when MOBUX_URL is set (the smoke/spa/critical-path runs). The STT
 // runs use MOBUX_STT_URL and never exercise the terminal, so they skip it —
-// which also guarantees we never PUT to the default https://localhost:5151
-// live server. The `request` fixture inherits the spec's extraHTTPHeaders
+// recognising the `.invalid` address playwright.config.cjs fills in, which
+// also keeps every spec off the live :5151 server. The `request` fixture inherits the spec's extraHTTPHeaders
 // (basic auth) and ignoreHTTPSErrors from playwright.config.cjs.
 //
 // Selection: each project in playwright.config.cjs sets
@@ -45,7 +45,7 @@ exports.test = base.test.extend({
     const renderer =
       (testInfo.project.use && testInfo.project.use.renderer) || "xterm";
     const serverUrl = process.env.MOBUX_URL;
-    if (serverUrl) {
+    if (!serverUrl.endsWith(".invalid")) {
       await request.put(`${serverUrl}/api/settings/preferences`, {
         data: { ...PREF_DEFAULTS, renderer },
       });

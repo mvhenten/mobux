@@ -17,6 +17,16 @@
 
 const { defineConfig, devices } = require('@playwright/test');
 
+// The specs install into and uninstall from the server's own shell config, so
+// they never run against the live instance on :5151. They fall back to it when
+// MOBUX_URL is not set; this address goes nowhere and says why.
+process.env.MOBUX_URL ||= 'http://mobux-url-not-set.invalid';
+for (const name of ['MOBUX_URL', 'MOBUX_STT_URL']) {
+  if (process.env[name] && new URL(process.env[name]).port === '5151') {
+    throw new Error(`${name} points at the live instance on :5151; use make test-e2e`);
+  }
+}
+
 module.exports = defineConfig({
   testDir: './test',
   testMatch: '**/*.spec.cjs',

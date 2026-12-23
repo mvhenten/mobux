@@ -77,6 +77,20 @@ function oscExitCode(osc) {
   return null;
 }
 
+// Whether a `C;1` lies between the prompt's A and the next D. Fish sends its C
+// that way: it lands on the command's own row, or below what the user's own
+// hooks printed first (see FISH_SNIPPET in src/shell_integration.rs). A plain
+// C counts only right below the prompt.
+function hasLooseStart(prompt, following) {
+  const own = prompt.osc.split("|");
+  const parts = following.flatMap((l) => (l.osc ? l.osc.split("|") : []));
+  const done = parts.findIndex((p) => p.charAt(0) === "D");
+  return [
+    ...own.slice(own.lastIndexOf("A")),
+    ...parts.slice(0, done === -1 ? undefined : done),
+  ].includes("C;1");
+}
+
 // The C..D span immediately following the prompt row at `promptIndex`, or
 // null if the prompt isn't followed by a command (OSC 133 not installed
 // past this point, or this is the still-open trailing prompt awaiting
@@ -97,9 +111,14 @@ function oscExitCode(osc) {
 // next re-tokenize once more output (or the D) arrives.
 function findCommandSpan(lines, promptIndex) {
   const first = lines[promptIndex + 1];
-  if (!first || !oscHas(first.osc, "C")) return null;
   let end = promptIndex + 1;
   while (end < lines.length && !oscHas(lines[end].osc, "D")) end++;
+  if (
+    !(first && oscHas(first.osc, "C")) &&
+    !hasLooseStart(lines[promptIndex], lines.slice(promptIndex + 1, end + 1))
+  ) {
+    return null;
+  }
   const exitCode = end < lines.length ? oscExitCode(lines[end].osc) : null;
   return {
     outputLines: lines.slice(promptIndex + 1, end),

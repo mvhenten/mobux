@@ -1,4 +1,5 @@
 use anyhow::{anyhow, Context, Result};
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs;
@@ -635,17 +636,20 @@ pub async fn new_session(
 /// Prepare a shell command that will emit OSC 133 out-of-the-box.
 /// For bash: creates a temp rcfile that sources user's ~/.bashrc then adds snippet.
 /// For zsh: creates a ZDOTDIR with .zshrc that sources user's ~/.zshrc then adds snippet.
-/// For fish: uses -C flag to inject commands inline.
+/// For fish: passes the snippet with `-C`.
 fn prepare_shell_with_osc133(data_dir: &Path, shell: Shell, shell_path: &str) -> Result<String> {
-    let shell_init_dir = data_dir.join("shell-init");
-    fs::create_dir_all(&shell_init_dir)
-        .with_context(|| format!("creating shell-init dir: {}", shell_init_dir.display()))?;
-
     match shell {
-        Shell::Bash => prepare_bash_rcfile(&shell_init_dir, shell_path),
-        Shell::Zsh => prepare_zsh_zdotdir(&shell_init_dir, shell_path),
-        Shell::Fish => prepare_fish_command(shell_path),
+        Shell::Bash => prepare_bash_rcfile(&shell_init_dir(data_dir)?, shell_path),
+        Shell::Zsh => prepare_zsh_zdotdir(&shell_init_dir(data_dir)?, shell_path),
+        Shell::Fish => Ok(fish_command(shell_path)),
     }
+}
+
+fn shell_init_dir(data_dir: &Path) -> Result<PathBuf> {
+    let dir = data_dir.join("shell-init");
+    fs::create_dir_all(&dir)
+        .with_context(|| format!("creating shell-init dir: {}", dir.display()))?;
+    Ok(dir)
 }
 
 fn prepare_bash_rcfile(shell_init_dir: &Path, shell_path: &str) -> Result<String> {
@@ -756,12 +760,12 @@ precmd() { _mobux_activate_osc133 }
     ))
 }
 
-fn prepare_fish_command(shell_path: &str) -> Result<String> {
-    // For fish, we can use -C to run commands before the prompt
-    // This is more complex because we need to wrap the user's prompt
-    // For now, just return the plain shell; fish support can be added later
-    // The OOTB test only exercises bash anyway
-    Ok(shell_path.to_string())
+/// The snippet travels in the command itself, so starting fish depends on no
+/// file. Percent-encoded, it holds nothing the shell tmux runs the command
+/// with would read as syntax. `-C` runs after the user's own config.fish.
+fn fish_command(shell_path: &str) -> String {
+    let snippet = utf8_percent_encode(rcfile_snippet(Shell::Fish), NON_ALPHANUMERIC);
+    format!("{shell_path} -C 'string unescape --style=url {snippet} | source'")
 }
 
 fn home_dir() -> Result<PathBuf> {
