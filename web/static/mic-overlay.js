@@ -49,6 +49,11 @@ export function faultMessage(kind, extra) {
         detail:
           'The speech-to-text backend accepted the audio but never returned a transcript. Check the backend status in Settings, or switch to a local provider.',
       };
+    case 'interrupted': // the page went away before the transcript arrived
+      return {
+        title: 'Your last recording has no transcript yet.',
+        detail: 'The page closed before the transcript arrived. The recording is still here.',
+      };
     case 'model': // /transcribe 503
       return {
         title: 'Speech provider not available.',
@@ -589,7 +594,8 @@ export function createMicOverlay(handlers) {
   }
 
   // ── FAULT state ──────────────────────────────────────────────────────
-  // showFault(kind, extra, opts) — render the mapped fault. Tap to dismiss.
+  // showFault(kind, extra, opts) — render the mapped fault. Tap to dismiss,
+  // unless a recording is waiting: that only goes through its Discard button.
   //   opts.onProceedAnyway — when set, adds a "Record anyway" action (used
   //   for the pre-record backend probe, where nothing has been captured yet).
   //   opts.onSubmitAudio — when set, adds a "Submit as audio file" action
@@ -609,8 +615,7 @@ export function createMicOverlay(handlers) {
       '<div class="mo-title"></div>' +
       '<div class="mo-detail"></div>' +
       '<div class="mo-action-area"></div>' +
-      '<div class="mo-btn-row mo-fault-btn-row"></div>' +
-      '<div class="mo-hint">Tap to dismiss</div>';
+      '<div class="mo-btn-row mo-fault-btn-row"></div>';
     root.querySelector('.mo-title').textContent = title;
     root.querySelector('.mo-detail').textContent = detail;
 
@@ -691,13 +696,28 @@ export function createMicOverlay(handlers) {
       audioArea.appendChild(audioHint);
     }
 
-    root.addEventListener('click', (e) => {
-      if (e.target.tagName === 'A' || e.target.tagName === 'BUTTON') return;
+    const dismissFault = (e) => {
       e.preventDefault();
       e.stopPropagation();
       dismiss();
       if (typeof handlers.onDismiss === 'function') handlers.onDismiss();
-    });
+    };
+    if (typeof opts.onSubmitAudio === 'function') {
+      const discardBtn = document.createElement('button');
+      discardBtn.className = 'mo-btn mo-discard';
+      discardBtn.textContent = '✕ Discard recording';
+      discardBtn.addEventListener('click', dismissFault);
+      root.querySelector('.mo-fault-btn-row').appendChild(discardBtn);
+    } else {
+      const hint = document.createElement('div');
+      hint.className = 'mo-hint';
+      hint.textContent = 'Tap to dismiss';
+      root.appendChild(hint);
+      root.addEventListener('click', (e) => {
+        if (e.target.tagName === 'A' || e.target.tagName === 'BUTTON') return;
+        dismissFault(e);
+      });
+    }
     document.body.appendChild(root);
 
     if (kind === 'model') {
@@ -758,10 +778,8 @@ export function createMicOverlay(handlers) {
           const a = document.createElement('a');
           a.className = 'mo-action';
           linkToSettings(a, '/settings/stt');
-          a.addEventListener('click', () => {
-            dismiss();
-            if (typeof handlers.onDismiss === 'function') handlers.onDismiss();
-          });
+          // Not onDismiss: that would drop a recording that is still waiting.
+          a.addEventListener('click', dismiss);
           a.textContent = 'Open settings';
           actionArea.appendChild(a);
         });

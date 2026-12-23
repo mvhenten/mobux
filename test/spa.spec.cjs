@@ -2115,6 +2115,116 @@ test.describe("mic dictation: fast submit + retry preserves audio", () => {
     expect(sent[sent.indexOf(UPLOAD_PATH) + 1]).toBe("\r");
   });
 
+  // ── regression (#373): a slow upload is not a hung server ──
+  //
+  // The 30 s limit used to cover the upload too, so a long clip on a mobile
+  // uplink was aborted while its bytes were still moving. The clip here is
+  // short and the uplink slowed to match: the upload alone outlasts the limit.
+  test("an upload that takes longer than the server timeout still gets its transcript", async ({
+    page,
+  }) => {
+    test.setTimeout(90000);
+    await openRecording(page);
+    await page.waitForTimeout(1500);
+
+    const cdp = await page.context().newCDPSession(page);
+    // The body really crosses the slowed link; only the answer is replaced.
+    await cdp.send("Fetch.enable", {
+      patterns: [{ urlPattern: "*/transcribe", requestStage: "Response" }],
+    });
+    cdp.on("Fetch.requestPaused", ({ requestId }) =>
+      cdp.send("Fetch.fulfillRequest", {
+        requestId,
+        responseCode: 200,
+        body: Buffer.from('{"text":"mobux slow upload marker"}').toString(
+          "base64",
+        ),
+      }),
+    );
+    await cdp.send("Network.enable");
+    await cdp.send("Network.emulateNetworkConditions", {
+      offline: false,
+      latency: 0,
+      downloadThroughput: -1,
+      uploadThroughput: 1500,
+    });
+
+    await page
+      .locator("#mobux-mic-overlay .mo-btn", { hasText: "Stop" })
+      .click();
+    const stoppedAt = Date.now();
+    await expect(page.locator("#mobux-mic-overlay .mo-review-text")).toHaveText(
+      "mobux slow upload marker",
+      { timeout: 75000 },
+    );
+    expect(
+      Date.now() - stoppedAt,
+      "the upload must outlast the 30 s limit or this proves nothing",
+    ).toBeGreaterThan(30000);
+  });
+
+  // ── regression (#373): only the user drops a recording ──
+  test("a recording without a transcript survives a stray tap and a reload until it is transcribed", async ({
+    page,
+  }) => {
+    let calls = 0;
+    await page.route(/\/transcribe$/, (route) =>
+      ++calls === 1
+        ? route.fulfill({ status: 500, body: "boom" })
+        : route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({ text: "mobux kept marker" }),
+          }),
+    );
+
+    await openRecording(page);
+    await page
+      .locator("#mobux-mic-overlay .mo-btn", { hasText: "Stop" })
+      .click();
+    const fault = page.locator("#mobux-mic-overlay.fault");
+    await expect(fault).toBeVisible({ timeout: 10000 });
+    await fault.click({ position: { x: 5, y: 5 } });
+    await expect(fault).toBeVisible();
+
+    await page.reload({ waitUntil: "networkidle" });
+    await expect(fault.locator(".mo-title")).toContainText(
+      "Your last recording has no transcript yet",
+      { timeout: 15000 },
+    );
+    await fault.locator(".mo-btn", { hasText: "Retry" }).click();
+    await expect(page.locator("#mobux-mic-overlay .mo-review-text")).toHaveText(
+      "mobux kept marker",
+    );
+    await expect
+      .poll(() => page.evaluate(() => caches.has("mobux-dictation")))
+      .toBe(false);
+  });
+
+  test("Open settings keeps the recording; Discard recording drops it", async ({
+    page,
+  }) => {
+    await page.route(/\/transcribe$/, (route) =>
+      route.fulfill({ status: 503, body: "speech backend unreachable" }),
+    );
+    await openRecording(page);
+    await page
+      .locator("#mobux-mic-overlay .mo-btn", { hasText: "Stop" })
+      .click();
+    const fault = page.locator("#mobux-mic-overlay.fault");
+    await fault.locator(".mo-action").click();
+    await expect(page.locator("#stt-provider")).toBeVisible();
+    await expect(page.locator("#mobux-mic-overlay")).toHaveCount(0);
+
+    await page.goBack();
+    await expect(fault).toBeVisible({ timeout: 15000 });
+    await fault.locator(".mo-discard").click();
+    await expect(fault).toHaveCount(0);
+    await expect
+      .poll(() => page.evaluate(() => caches.has("mobux-dictation")))
+      .toBe(false);
+  });
+
   // ── regression: no fault is ever silent — every kind gets a report link ──
   //
   // The mic button used to fail silently on a denied Android permission: the
