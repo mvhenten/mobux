@@ -140,6 +140,7 @@ An agent on the host reads **[docs/for-agents.md](docs/for-agents.md)** for the 
 | `/api/sessions/:name/history` | GET | Capture scrollback |
 | `/api/upload` | POST | Upload a file (multipart) |
 | `/transcribe` | POST | Speech-to-text through the active provider |
+| `/transcribe/parts` | POST | One part of a dictation clip that `/transcribe` then names |
 | `/api/settings/stt` | GET / PUT | Speech-to-text provider per kind; the key is never returned |
 | `/api/settings/tts` | GET / PUT | Listen voice provider per kind; the key is never returned |
 | `/api/tts/speak` | POST | Normalize a block and speak it through the active voice, or return the words for the browser voice |

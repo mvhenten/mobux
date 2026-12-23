@@ -102,6 +102,7 @@ function ensureStyles() {
 //   isRead()         current view is read mode → reflect the toggle icon.
 //   node             current remote node name ("" ⇒ local host) — passed
 //                     through to the shared attach action.
+//   session          the tmux session, for the shared dictate action.
 //   sync()           re-read isReader()/isRead() and update the toggle icons;
 //                    the owner calls it after a view change (there is no
 //                    `mobux:viewchange` event anymore — the SPA drives the
@@ -113,6 +114,7 @@ export function createTopBar({
   toggleRead,
   isRead,
   node,
+  session,
 } = {}) {
   ensureStyles();
 
@@ -173,7 +175,7 @@ export function createTopBar({
     button: attachBtn,
     errorContainer,
   });
-  const dictate = createDictateAction({ send, node, button: micBtn });
+  const dictate = createDictateAction({ send, node, session, button: micBtn });
 
   attachBtn.addEventListener('click', (e) => { e.preventDefault(); attach.trigger(); });
   micBtn.addEventListener('click', (e) => { e.preventDefault(); dictate.toggle(); });

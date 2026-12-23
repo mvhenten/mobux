@@ -629,6 +629,7 @@ export function createTerminal({
       toggleRead: readToggle ? () => readToggle.toggle() : null,
       isRead: () => !!readToggle?.isRead?.(),
       node,
+      session,
     });
   }
   if (!isMobile) ensureTopBar();

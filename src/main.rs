@@ -44,6 +44,7 @@ struct StaticAssets;
 
 mod access;
 mod cli;
+mod clip_parts;
 mod config;
 mod config_file;
 mod configure;
@@ -352,6 +353,8 @@ struct AppState {
     pages: Arc<pages_settings::PagesSettings>,
     /// The `stt` and `tts` blocks of config.json.
     speech: Arc<speech_settings::SpeechSettings>,
+    /// Dictation clips whose parts are still arriving.
+    clip_parts: Arc<clip_parts::ClipParts>,
 }
 
 const SESSION_COOKIE_NAME: &str = "mobux_session";
@@ -469,6 +472,7 @@ async fn main() -> Result<()> {
     update::spawn_checker(update_state.clone());
 
     let state = AppState {
+        clip_parts: Arc::default(),
         // tmux forbids '.' and ':' in session names (they're target-spec
         // separators) and silently rewrites '.' to '_'. Allowing '.' here let
         // a name like "my.app" pass validation while tmux created "my_app",
@@ -1597,9 +1601,11 @@ async fn api_upload(
 
 // ── Speech-to-text: POST /transcribe ──────────────────────────────────
 //
-// Accepts audio as multipart/form-data (field name `audio`) and runs it
-// through the active provider — whisper in this process, or the
-// OpenAI-compatible endpoint the user configured. Returns `{ "text": "..." }`.
+// Accepts audio as multipart/form-data and runs it through the active
+// provider — whisper in this process, or the
+// OpenAI-compatible endpoint the user configured. The clip is either the
+// `audio` field itself, or already here in parts under the id in the `clip`
+// field. Returns `{ "text": "..." }`.
 async fn api_transcribe(
     State(state): State<AppState>,
     mut multipart: axum::extract::Multipart,
@@ -1625,13 +1631,20 @@ async fn api_transcribe(
                     .map_err(AppError::bad_request)?
                     .to_vec(),
             );
+        } else if field.name() == Some("clip") {
+            let id = field
+                .text()
+                .await
+                .map_err(|e| anyhow::anyhow!("read field: {e}"))
+                .map_err(AppError::bad_request)?;
+            audio_bytes = state.clip_parts.take(&id);
         } else {
             let _ = field.bytes().await;
         }
     }
 
     let audio = audio_bytes
-        .ok_or_else(|| AppError::bad_request(anyhow::anyhow!("missing 'audio' field")))?;
+        .ok_or_else(|| AppError::bad_request(anyhow::anyhow!("no audio in the request")))?;
 
     let (provider, debug_ctx) = tokio::task::spawn_blocking({
         let speech = state.speech.clone();
@@ -1681,6 +1694,26 @@ async fn api_transcribe(
         }),
         Err(e) => Err(AppError::internal(anyhow::anyhow!("{e}"))),
     }
+}
+
+#[derive(Deserialize)]
+struct ClipPartQuery {
+    clip: String,
+    offset: usize,
+}
+
+/// POST /transcribe/parts?clip=<id>&offset=<bytes>: one part of a clip that a
+/// later `/transcribe` names. The 204 tells the browser the part arrived.
+async fn api_transcribe_part(
+    State(state): State<AppState>,
+    Query(q): Query<ClipPartQuery>,
+    part: axum::body::Bytes,
+) -> Result<StatusCode, AppError> {
+    state
+        .clip_parts
+        .put(q.clip, q.offset, &part)
+        .map_err(|(status, message)| AppError { status, message })?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // ── Web Push: VAPID public key + subscription endpoints ───────────────
@@ -2400,12 +2433,19 @@ fn app_routes(state: AppState) -> Router {
                 (UPLOAD_LIMIT_BYTES + MULTIPART_ENVELOPE_BYTES) as usize,
             )),
         )
-        // 60 s of 16 kHz mono 16-bit PCM is ~1.9 MB; the default 2 MB body
-        // limit is too tight once the multipart envelope is added. Allow 8 MB
-        // for this route only (the 70 s sample cap is enforced after decode).
+        // The default 2 MB body limit is too tight for a 60 s clip in one
+        // request (the 70 s sample cap is enforced after decode).
         .route(
             "/transcribe",
-            post(api_transcribe).layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)),
+            post(api_transcribe).layer(axum::extract::DefaultBodyLimit::max(
+                clip_parts::CLIP_LIMIT_BYTES,
+            )),
+        )
+        .route(
+            "/transcribe/parts",
+            post(api_transcribe_part).layer(axum::extract::DefaultBodyLimit::max(
+                clip_parts::PART_LIMIT_BYTES,
+            )),
         )
         .route("/api/push/vapid-public-key", get(api_push_vapid_public_key))
         .route(
@@ -4637,6 +4677,7 @@ mod tests {
         ));
         let speech = Arc::new(speech_settings::SpeechSettings::new(config_file));
         let state = AppState {
+            clip_parts: Arc::default(),
             session_name_re,
             auth: None,
             cache_bust: "test".to_string(),
@@ -4902,6 +4943,7 @@ mod tests {
     async fn a_page_section_the_environment_sets_answers_409() {
         let (state, dir) = test_state(false);
         let state = AppState {
+            clip_parts: Arc::default(),
             pages: Arc::new(pages_settings::PagesSettings::new(
                 state.pages.files().clone(),
                 state.pages.proxies().clone(),

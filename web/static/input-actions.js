@@ -65,7 +65,7 @@ export function uploadTooLargeMessage(limit) {
 // a byte, turns a lapsed Access session into the app's signed-out notice, and
 // names the limit when Cloudflare's own HTML 413 page answers instead of
 // mobux.
-async function postUpload(file, filename, node) {
+async function postUpload(file, filename, node, signal) {
   const limit = await uploadLimitBytes();
   if (limit !== null && file.size > limit - MULTIPART_ALLOWANCE_BYTES) {
     throw new Error(uploadTooLargeMessage(limit));
@@ -76,6 +76,7 @@ async function postUpload(file, filename, node) {
   const res = await accessFetch(withNode(u('api/upload'), node), {
     method: 'POST',
     body: form,
+    signal,
   });
   if (signedOutResponse(res)) {
     throw new Error('signed out of Cloudflare Access; sign in again');
@@ -356,20 +357,39 @@ export function createAttachAction({ send, node, button, errorContainer } = {}) 
 // /transcribe (same-origin, so the session cookie rides along), then inject
 // the returned text into the terminal exactly like the green send button.
 //
-//   createDictateAction({ send, node, button, onText })
+//   createDictateAction({ send, node, session, button, onText })
 //     → { trigger(), isRecording() }
 //     node     current remote node name ("" ⇒ local host) — same contract as
 //              createAttachAction's, and used for the same reason: the
 //              no-backend fallback uploads the raw recording through
 //              /api/upload, so it must land on the host the terminal is
 //              attached to or the pasted path names a file that isn't there.
+//     session  the tmux session; with `node` it names the terminal a recording
+//              belongs to.
 //     button   the 🎤 button element — gets `.mic-recording` + label updates.
 //     onText() optional — invoked after a successful injection (e.g. refocus
 //              the mobile text input). The injection itself always happens.
 const TARGET_RATE = 16000;
 const MAX_SECONDS = 60;
 
-export function createDictateAction({ send, node, button, onText } = {}) {
+const RECONNECTING =
+  'The terminal is reconnecting, so nothing was sent. Submit again when it is back.';
+
+// Recordings not sent or discarded yet, by terminal: a route change keeps them,
+// a reload loses them and asks first.
+const waiting = new Map();
+window.addEventListener('beforeunload', (e) => {
+  if (waiting.size) e.preventDefault();
+});
+
+// Names the clip while it uploads, so it must be impossible to guess.
+function newClipId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function createDictateAction({ send, node = '', session, button, onText }) {
+  const terminal = `${node}/${session}`;
   const mic = {
     recording: false,
     busy: false,
@@ -384,9 +404,7 @@ export function createDictateAction({ send, node, button, onText } = {}) {
     deadline: null,
     startedAt: 0,
     paused: false,
-    pendingChunks: null,
-    pendingRate: 0,
-    pendingDurationMs: 0,
+    request: null, // AbortController of the latest action on the recording
   };
   // Flips true in destroy() (a same-document engine remount mid-recording).
   // Guards the async completion points below so a transcription that
@@ -399,7 +417,7 @@ export function createDictateAction({ send, node, button, onText } = {}) {
     if (button) button.textContent = text;
   }
 
-  // Full-viewport overlay with five states.
+  // Full-viewport overlay, one state at a time.
   const micOverlay = createMicOverlay({
     onStop: () => { if (mic.recording) captureStop(); },
     onFastSubmit: () => { if (mic.recording) captureStopAndSubmit(); },
@@ -417,24 +435,19 @@ export function createDictateAction({ send, node, button, onText } = {}) {
       mic.recording = false;
       mic.busy = false;
       mic.paused = false;
-      mic.pendingChunks = null;
+      dropPending();
       stopTracks();
       button?.classList.remove('mic-recording');
       micLabel('🎤');
     },
-    // REVIEW state: user wants a different take — discard and record again.
-    onRetry: () => { retryFresh(); },
-    // FAULT state: reuse the captured audio if the failure happened after
-    // recording; only fall back to a fresh recording when there is nothing
-    // to resend (e.g. permission/secure-context faults raised before capture).
-    onFaultRetry: () => {
-      // pendingChunks is an array (possibly empty, if Stop landed before any
-      // audio buffer had fired) whenever a stop-capture already happened —
-      // only null once discarded/consumed. Check presence, not chunk count.
-      if (mic.pendingChunks !== null) retryPendingTranscription();
+    // Reuse the captured audio whenever there is any: only the user drops a
+    // take. Without one (e.g. permission/secure-context faults raised before
+    // capture), record.
+    onRetry: () => {
+      if (waiting.has(terminal)) retryPendingTranscription();
       else retryFresh();
     },
-    onSubmit: (text) => { submitText(text); },
+    onSubmit: (text) => { deliver(text); },
     retryTranscription: () => { retryPendingTranscription(); },
     openExternal,
   });
@@ -443,6 +456,7 @@ export function createDictateAction({ send, node, button, onText } = {}) {
   // Never a no-op: if the overlay itself is missing or fails to render, fall
   // back to a native alert so the failure is still loud, never silent.
   function micFault(kind, extra, opts) {
+    if (destroyed) return;
     telemetry.log('mic.fault', extra ? { kind, extra } : { kind });
     button?.classList.remove('mic-recording');
     mic.recording = false;
@@ -541,9 +555,42 @@ export function createDictateAction({ send, node, button, onText } = {}) {
   // the backend is broken (e.g. it accepts the connection but never answers
   // POST /v1/audio/transcriptions — /health can look fine while this is
   // stuck). CPU transcription of a short clip normally takes a few seconds;
-  // this is generous headroom, not a normal-case budget. AbortController
+  // this is generous headroom, not a normal-case budget. The abort signal
   // actually cancels the in-flight request instead of just abandoning it.
   const TRANSCRIBE_TIMEOUT_MS = 30000;
+
+  // A 60 s clip needs over a minute on a mobile uplink, so a clip over this
+  // size goes up in parts and the timeout applies to each: the server's answer
+  // to a part proves both the link and the server work. Browser upload
+  // progress proves neither, as it counts bytes handed to the kernel's send
+  // buffer.
+  const CLIP_PART_BYTES = 256 * 1024;
+
+  // The timeout covers the body too: a server can send headers and then hang.
+  async function postWithTimeout(path, body, signal) {
+    const res = await fetch(u(path), {
+      method: 'POST',
+      body,
+      signal: AbortSignal.any([signal, AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS)]),
+    });
+    return { ok: res.ok, status: res.status, statusText: res.statusText, body: await res.text() };
+  }
+
+  // Resolves the /transcribe response, or the first refusal of a part.
+  async function postRecording({ id, wav }, signal) {
+    const form = new FormData();
+    if (wav.size <= CLIP_PART_BYTES) {
+      form.append('audio', wav, 'speech.wav');
+    } else {
+      for (let offset = 0; offset < wav.size; offset += CLIP_PART_BYTES) {
+        const part = wav.slice(offset, offset + CLIP_PART_BYTES);
+        const res = await postWithTimeout(`transcribe/parts?clip=${id}&offset=${offset}`, part, signal);
+        if (!res.ok) return res;
+      }
+      form.append('clip', id);
+    }
+    return postWithTimeout('transcribe', form, signal);
+  }
 
   function getUserMediaWithTimeout(constraints) {
     return new Promise((resolve, reject) => {
@@ -606,7 +653,7 @@ export function createDictateAction({ send, node, button, onText } = {}) {
   // is the last line of defense: any unexpected throw still resets mic state
   // and renders a loud, reportable fault instead of leaving a dead button.
   async function startRecording(opts) {
-    if (mic.busy) return;
+    if (mic.busy || waiting.has(terminal)) return;
     // Claim busy immediately so a second tap during the probe/getUserMedia
     // await can't race into a second concurrent recording attempt.
     mic.busy = true;
@@ -691,9 +738,9 @@ export function createDictateAction({ send, node, button, onText } = {}) {
     mic.timer = setInterval(tick, 250);
   }
 
-  // Stop capture and stash the audio in mic.pending* — kept around (never
-  // cleared on a transcription failure) so a fault can be retried against the
-  // same recording instead of forcing the user through a full re-record.
+  // Stop capture and keep the recording until it is sent or discarded, so a
+  // fault can be retried against it instead of forcing the user through a full
+  // re-record.
   function stopCapture() {
     if (!mic.recording) return false;
     mic.recording = false;
@@ -703,36 +750,48 @@ export function createDictateAction({ send, node, button, onText } = {}) {
 
     const chunks = mic.chunks;
     const durationMs = mic.startedAt ? Date.now() - mic.startedAt : 0;
-    mic.pendingChunks = chunks;
-    mic.pendingRate = mic.inputRate;
-    mic.pendingDurationMs = durationMs;
     stopTracks();
     mic.chunks = [];
+    waiting.set(terminal, { id: newClipId(), wav: encodeWav(chunks, mic.inputRate) });
     telemetry.log('mic.recording.stop', { durationMs, chunkCount: chunks.length });
     return true;
   }
 
-  // POST mic.pendingChunks to /transcribe. Resolves the transcript (possibly
-  // '') on success and clears mic.pendingChunks; on any failure it raises the
-  // matching fault (leaving mic.pendingChunks intact for a retry) and
-  // resolves null.
+  // One action owns the recording at a time: starting one, discarding the
+  // recording or tearing down cancels the action before it, and a cancelled
+  // action touches nothing any more.
+  function beginAction() {
+    mic.request?.abort();
+    mic.request = new AbortController();
+    return mic.request.signal;
+  }
+
+  // The recording reached the terminal or the user discarded it: the only two
+  // ways it goes away.
+  function dropPending() {
+    mic.request?.abort();
+    waiting.delete(terminal);
+  }
+
+  // Upload the recording and have it transcribed. Resolves the transcript
+  // (possibly ''); on any failure it raises the matching fault and resolves
+  // null. Also resolves null, with no fault, when cancelled. The recording
+  // stays either way.
   async function transcribePending() {
+    const recording = waiting.get(terminal);
+    const signal = beginAction();
     micLabel('…');
     micOverlay.showTranscribing();
 
     try {
-      const wav = encodeWav(mic.pendingChunks, mic.pendingRate);
-      const form = new FormData();
-      form.append('audio', wav, 'speech.wav');
-      telemetry.log('mic.transcribe.req', { bytes: wav.size, durationMs: mic.pendingDurationMs });
+      telemetry.log('mic.transcribe.req', { bytes: recording.wav.size });
 
       let res;
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), TRANSCRIBE_TIMEOUT_MS);
       try {
-        res = await fetch(u('transcribe'), { method: 'POST', body: form, signal: controller.signal });
+        res = await postRecording(recording, signal);
       } catch (netErr) {
-        if (netErr?.name === 'AbortError') {
+        if (signal.aborted) return null;
+        if (netErr?.name === 'TimeoutError' || netErr?.name === 'AbortError') {
           telemetry.log('mic.transcribe.err', { stage: 'timeout' });
           micFault('transcribe-timeout', undefined, audioFallbackOpts());
           return null;
@@ -740,30 +799,27 @@ export function createDictateAction({ send, node, button, onText } = {}) {
         telemetry.log('mic.transcribe.err', { stage: 'network', message: netErr?.message || '' });
         micFault('network', netErr?.message || 'network error', audioFallbackOpts());
         return null;
-      } finally {
-        clearTimeout(timer);
       }
+      if (signal.aborted) return null;
       telemetry.log('mic.transcribe.resp', { status: res.status });
 
       if (!res.ok) {
-        const bodyText = await res.text().catch(() => '');
-        telemetry.log('mic.transcribe.err', { stage: 'http', status: res.status, body: bodyText.slice(0, 200) });
+        telemetry.log('mic.transcribe.err', { stage: 'http', status: res.status, body: res.body.slice(0, 200) });
         if (res.status === 503) {
-          micFault('model', '503 ' + bodyText.slice(0, 120), audioFallbackOpts());
+          micFault('model', '503 ' + res.body.slice(0, 120), audioFallbackOpts());
         } else {
-          micFault('http', res.status + ' ' + (bodyText.slice(0, 120) || res.statusText), audioFallbackOpts());
+          micFault('http', res.status + ' ' + (res.body.slice(0, 120) || res.statusText), audioFallbackOpts());
         }
         return null;
       }
 
-      const { text } = await res.json();
+      const { text } = JSON.parse(res.body);
       telemetry.log('mic.transcribe.ok', { textLength: (text || '').trim().length });
-      mic.pendingChunks = null;
       return text && text.trim() ? text : '';
     } catch (err) {
       console.error('Transcription failed:', err);
       telemetry.log('mic.transcribe.err', { stage: 'exception', message: err?.message || String(err) });
-      micFault('mic', err?.message || 'encode/transcribe error', audioFallbackOpts());
+      micFault('mic', err?.message || 'transcribe error', audioFallbackOpts());
       return null;
     }
   }
@@ -773,7 +829,7 @@ export function createDictateAction({ send, node, button, onText } = {}) {
   // capture (the pre-record probe) there is nothing to submit and the fault
   // keeps its "Record anyway" action instead.
   function audioFallbackOpts() {
-    if (mic.pendingChunks === null) return undefined;
+    if (!waiting.has(terminal)) return undefined;
     return { onSubmitAudio: () => submitPendingAudio() };
   }
 
@@ -784,57 +840,49 @@ export function createDictateAction({ send, node, button, onText } = {}) {
   // no-op: every failure lands back on a fault that states what broke and
   // still offers the upload.
   async function submitPendingAudio() {
-    if (mic.pendingChunks === null) return;
+    const recording = waiting.get(terminal);
+    if (!recording) return;
+    const signal = beginAction();
 
     function audioFault(message) {
       telemetry.log('mic.audio.upload.err', { message });
       micFault('audio-upload', message, audioFallbackOpts());
     }
 
-    let path;
-    try {
-      const wav = encodeWav(mic.pendingChunks, mic.pendingRate);
-      telemetry.log('mic.audio.upload.req', {
-        bytes: wav.size,
-        durationMs: mic.pendingDurationMs,
-      });
-      const res = await postUpload(wav, `dictation-${Date.now()}.wav`, node);
-      if (destroyed) return;
-      if (!res.ok) {
-        const bodyText = await res.text().catch(() => '');
-        audioFault(res.status + ' ' + (bodyText.slice(0, 120) || res.statusText));
+    // The path stays with the recording, so submitting again after a
+    // reconnect does not upload it twice.
+    if (!recording.path) {
+      try {
+        telemetry.log('mic.audio.upload.req', { bytes: recording.wav.size });
+        const res = await postUpload(recording.wav, `dictation-${Date.now()}.wav`, node, signal);
+        const body = await res.text();
+        if (signal.aborted) return;
+        if (!res.ok) {
+          audioFault(res.status + ' ' + (body.slice(0, 120) || res.statusText));
+          return;
+        }
+        recording.path = JSON.parse(body).path;
+      } catch (err) {
+        if (signal.aborted) return;
+        audioFault(err?.message || 'upload error');
         return;
       }
-      ({ path } = await res.json());
-    } catch (err) {
-      if (destroyed) return;
-      audioFault(err?.message || 'upload error');
-      return;
-    }
-    if (destroyed) return;
-    if (!path) {
-      audioFault('upload returned no path');
-      return;
+      if (!recording.path) {
+        audioFault('upload returned no path');
+        return;
+      }
+      telemetry.log('mic.audio.upload.ok');
     }
 
-    telemetry.log('mic.audio.upload.ok');
-    mic.pendingChunks = null;
-    micOverlay.dismiss();
-    send(path);
-    send('\r');
-    onText?.();
-    mic.recording = false;
-    mic.busy = false;
-    mic.paused = false;
-    micLabel('🎤');
+    if (send(recording.path) && send('\r')) handedOver();
+    else audioFault(RECONNECTING);
   }
 
   // Stop → preview: transcribe, then show REVIEW for the user to edit/confirm.
   async function captureStop() {
     if (!stopCapture()) return;
     const text = await transcribePending();
-    if (destroyed) return; // torn down mid-transcription — nothing left to show
-    if (text === null) return; // fault already shown, audio preserved
+    if (text === null) return; // fault already shown or cancelled, audio preserved
     micOverlay.showReview(text);
     // Note: mic.busy stays true until submit/cancel/retry resolves
   }
@@ -844,25 +892,22 @@ export function createDictateAction({ send, node, button, onText } = {}) {
   async function captureStopAndSubmit() {
     if (!stopCapture()) return;
     const text = await transcribePending();
-    if (destroyed) return; // torn down mid-transcription — nothing left to show
-    if (text === null) return; // fault already shown, audio preserved
+    if (text === null) return; // fault already shown or cancelled, audio preserved
     if (!text) {
       micOverlay.showReview(text);
       return;
     }
-    submitText(text);
-    micOverlay.dismiss();
+    deliver(text);
   }
 
-  // Retry a transcription against already-captured audio (FAULT-state Retry
-  // with pending audio, and the auto-retry after installing/starting a local
+  // Retry a transcription against already-captured audio (Retry with pending
+  // audio, and the auto-retry after installing/starting a local
   // STT server). Always lands back on REVIEW — never auto-submits — so a
   // second failure or an unexpected transcript still gets a human look.
   async function retryPendingTranscription() {
-    if (mic.pendingChunks === null) return;
+    if (!waiting.has(terminal)) return;
     const text = await transcribePending();
-    if (destroyed) return; // torn down mid-transcription — nothing left to show
-    if (text === null) return; // fault already shown, audio preserved
+    if (text === null) return; // fault already shown or cancelled, audio preserved
     micOverlay.showReview(text);
   }
 
@@ -872,7 +917,6 @@ export function createDictateAction({ send, node, button, onText } = {}) {
     mic.paused = false;
     stopTracks();
     mic.chunks = [];
-    mic.pendingChunks = null;
     button?.classList.remove('mic-recording');
     micLabel('🎤');
     micOverlay.dismiss();
@@ -882,7 +926,6 @@ export function createDictateAction({ send, node, button, onText } = {}) {
     telemetry.log('mic.retry');
     stopTracks();
     mic.chunks = [];
-    mic.pendingChunks = null;
     mic.recording = false;
     mic.busy = false;
     mic.paused = false;
@@ -890,13 +933,23 @@ export function createDictateAction({ send, node, button, onText } = {}) {
     await startRecording();
   }
 
-  function submitText(text) {
+  // Type the transcript into the terminal.
+  function deliver(text) {
+    if (submitLine(send, text.trim())) handedOver();
+    else micOverlay.showReview(text, RECONNECTING);
+  }
+
+  function handedOver() {
     telemetry.log('mic.submit');
-    submitLine(send, text.trim());
+    dropPending();
+    micOverlay.dismiss();
     onText?.();
     mic.busy = false;
     micLabel('🎤');
   }
+
+  // Left waiting when this terminal was closed: offer it again.
+  if (waiting.has(terminal)) micFault('interrupted', undefined, audioFallbackOpts());
 
   return {
     trigger() {
@@ -914,18 +967,18 @@ export function createDictateAction({ send, node, button, onText } = {}) {
     },
     isRecording() { return mic.recording; },
     // Full teardown for a same-document engine remount (e.g. a route change
-    // mid-recording): release the mic stream, remove the overlay, and mark
-    // any in-flight transcription's eventual resolution a no-op (see the
-    // `destroyed` guards above) instead of leaving the mic hot and the
-    // overlay showing after the host it was mounted into is gone.
+    // mid-recording): release the mic stream, remove the overlay, and cancel
+    // any in-flight transcription or upload instead of leaving the mic hot and
+    // the overlay showing after the host it was mounted into is gone. A
+    // waiting recording stays for the next mount.
     destroy() {
       destroyed = true;
+      mic.request?.abort();
       stopTracks();
       mic.recording = false;
       mic.busy = false;
       mic.paused = false;
       mic.chunks = [];
-      mic.pendingChunks = null;
       button?.classList.remove('mic-recording');
       micOverlay.dismiss();
     },

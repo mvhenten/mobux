@@ -18,6 +18,7 @@
 const { test, expect } = require("./fixtures.cjs");
 const { execSync } = require("child_process");
 const fs = require("fs");
+const http = require("http");
 const path = require("path");
 const { resolveZshBin } = require("./lib/zsh.cjs");
 
@@ -2115,6 +2116,425 @@ test.describe("mic dictation: fast submit + retry preserves audio", () => {
     expect(sent[sent.indexOf(UPLOAD_PATH) + 1]).toBe("\r");
   });
 
+  // ── regression (#373): long dictations keep their transcript ──
+  const fault = (page) => page.locator("#mobux-mic-overlay.fault");
+
+  function stopRecording(page) {
+    return page
+      .locator("#mobux-mic-overlay .mo-btn", { hasText: "Stop" })
+      .click();
+  }
+
+  // The page asks before it closes exactly while a recording is waiting.
+  function expectWaiting(page, waiting) {
+    return expect
+      .poll(() =>
+        page.evaluate(() => {
+          const leave = new Event("beforeunload", { cancelable: true });
+          return !window.dispatchEvent(leave);
+        }),
+      )
+      .toBe(waiting);
+  }
+
+  function failTranscribe(page) {
+    return page.route(/\/transcribe$/, (route) =>
+      route.fulfill({ status: 500, body: "boom" }),
+    );
+  }
+
+  function recordFrames(page) {
+    const sent = [];
+    page.on("websocket", (ws) => {
+      ws.on("framesent", (frame) => sent.push(String(frame.payload)));
+    });
+    return sent;
+  }
+
+  async function listen(handler) {
+    const server = http.createServer(handler);
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    return { server, port: String(server.address().port) };
+  }
+
+  // The 30 s limit used to cover the whole upload, so a long clip on a mobile
+  // uplink was aborted while its bytes were still moving. The clip here is
+  // just over one part and the uplink slowed to match: the upload as a whole
+  // outlasts the limit, while each part of it lands within.
+  test("an upload that takes longer than the server timeout reaches the speech provider whole", async ({
+    page,
+  }) => {
+    test.setTimeout(90000);
+    let received = null;
+    const { server, port } = await listen(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      received = Buffer.concat(chunks);
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ text: "mobux slow upload marker" }));
+    });
+    const putStt = (data) =>
+      page.request.put(`${BASE}/api/settings/stt`, {
+        data,
+        headers: AUTH ? { Authorization: AUTH } : {},
+        timeout: 10000,
+      });
+    try {
+      const saved = await putStt({
+        kind: "network",
+        host: "http://127.0.0.1",
+        port,
+        model: "stub",
+      });
+      expect(saved.ok()).toBe(true);
+      await openRecording(page);
+      await page.waitForTimeout(12000);
+
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Network.enable");
+      await cdp.send("Network.emulateNetworkConditions", {
+        offline: false,
+        latency: 0,
+        downloadThroughput: -1,
+        uploadThroughput: 10500,
+      });
+      await stopRecording(page);
+      const stoppedAt = Date.now();
+      await expect(
+        page.locator("#mobux-mic-overlay .mo-review-text"),
+      ).toHaveText("mobux slow upload marker", { timeout: 75000 });
+      expect(
+        Date.now() - stoppedAt,
+        "the upload must outlast the 30 s limit or this proves nothing",
+      ).toBeGreaterThan(30000);
+
+      const wav = received.subarray(received.indexOf("RIFF"));
+      const wavBytes = 8 + wav.readUInt32LE(4);
+      expect(wavBytes, "the clip must need several parts").toBeGreaterThan(
+        256 * 1024,
+      );
+      expect(
+        wav.subarray(wavBytes, wavBytes + 4).toString("latin1"),
+        "the multipart boundary must follow the last byte of the WAV",
+      ).toBe("\r\n--");
+    } finally {
+      // Must not replace the error that ended the test.
+      await putStt({ kind: "local" }).catch(console.error);
+      server.close();
+    }
+  });
+
+  test("a /transcribe that sends headers and then hangs still faults within the timeout", async ({
+    page,
+  }) => {
+    test.setTimeout(60000);
+    const { server, port } = await listen((req, res) => {
+      req.resume();
+      res.writeHead(200, { "content-type": "application/json" });
+      res.write('{"text":');
+    });
+    try {
+      await page.route(/\/transcribe$/, (route) =>
+        route.continue({ url: `http://127.0.0.1:${port}/transcribe` }),
+      );
+      await openRecording(page);
+      await stopRecording(page);
+      await expect(fault(page).locator(".mo-title")).toContainText(
+        "Transcription backend did not respond",
+        { timeout: 35000 },
+      );
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  test("a short dictation is one request, with nothing between its transcript and the typing", async ({
+    page,
+  }) => {
+    const MARKER = "mobux short marker";
+    const uploads = [];
+    let sinceTranscript = null;
+    let beforeTyping = null;
+    page.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (pathname.includes("/transcribe")) uploads.push(pathname);
+      if (!pathname.endsWith("/api/telemetry")) sinceTranscript?.push(pathname);
+    });
+    page.on("websocket", (ws) =>
+      ws.on("framesent", (frame) => {
+        if (String(frame.payload).includes(MARKER)) {
+          beforeTyping = [...sinceTranscript];
+        }
+      }),
+    );
+    await page.route(/\/transcribe$/, (route) => {
+      expect(route.request().postData()).toContain('name="audio"');
+      sinceTranscript = [];
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ text: MARKER }),
+      });
+    });
+    await openRecording(page);
+    await page.locator("#mobux-mic-overlay .mo-btn-primary").click();
+    await expect.poll(() => beforeTyping).toEqual([]);
+    expect(uploads).toHaveLength(1);
+    await expectWaiting(page, false);
+  });
+
+  test("a recording survives a stray tap and a Retry until its transcript is submitted", async ({
+    page,
+  }) => {
+    let calls = 0;
+    await page.route(/\/transcribe$/, (route) =>
+      ++calls === 1
+        ? route.fulfill({ status: 500, body: "boom" })
+        : route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({ text: "mobux kept marker" }),
+          }),
+    );
+
+    await openRecording(page);
+    await stopRecording(page);
+    await expect(fault(page)).toBeVisible({ timeout: 10000 });
+    await fault(page).click({ position: { x: 5, y: 5 } });
+    await expect(fault(page)).toBeVisible();
+
+    const review = page.locator("#mobux-mic-overlay.review");
+    for (const screen of [fault(page), review]) {
+      await screen.locator(".mo-btn", { hasText: "Retry" }).click();
+      await expect(review.locator(".mo-review-text")).toHaveText(
+        "mobux kept marker",
+      );
+      await expectWaiting(page, true);
+    }
+    expect(calls, "Retry must transcribe the same recording again").toBe(3);
+    expect(await page.evaluate(() => window.__gumCalls)).toBe(1);
+    await review.locator(".mo-btn", { hasText: "Submit" }).click();
+    await waitForTerminalMarker(page, "mobux kept marker");
+    await expectWaiting(page, false);
+  });
+
+  test("a reload right after Stop asks first", async ({ page }) => {
+    await page.route(/\/transcribe$/, () => {});
+    await openRecording(page);
+    const asked = page.waitForEvent("dialog");
+    // Returns only once the dialog is answered.
+    const reloaded = page.evaluate(() => {
+      [...document.querySelectorAll("#mobux-mic-overlay .mo-btn")]
+        .find((btn) => btn.textContent.includes("Stop"))
+        .click();
+      location.reload();
+    });
+    const dialog = await asked;
+    expect(dialog.type()).toBe("beforeunload");
+    await dialog.dismiss();
+    await reloaded;
+    await expect(page.locator("#mobux-mic-overlay.transcribing")).toBeVisible();
+  });
+
+  test("Open settings keeps the recording; Discard drops it", async ({
+    page,
+  }) => {
+    await page.route(/\/transcribe$/, (route) =>
+      route.fulfill({ status: 503, body: "speech backend unreachable" }),
+    );
+    await openRecording(page);
+    await stopRecording(page);
+    await fault(page).locator(".mo-action").click();
+    await expect(page.locator("#stt-provider")).toBeVisible();
+    await expect(page.locator("#mobux-mic-overlay")).toHaveCount(0);
+
+    await page.goBack();
+    await expect(fault(page)).toBeVisible({ timeout: 15000 });
+    await fault(page).locator(".mo-btn", { hasText: "Discard" }).click();
+    await expect(fault(page)).toHaveCount(0);
+    await expectWaiting(page, false);
+  });
+
+  test("only the terminal a recording was made in offers it", async ({
+    page,
+  }) => {
+    const other = `spa-other-${process.pid}`;
+    tmux(`new-session -d -s ${other} ${SHELL_ENV} "bash --norc --noprofile"`);
+    try {
+      await failTranscribe(page);
+      await openRecording(page);
+      await stopRecording(page);
+      await expect(fault(page)).toBeVisible({ timeout: 10000 });
+
+      const go = (session) =>
+        page.evaluate((s) => (location.hash = `#/s/${s}`), session);
+      await go(other);
+      await waitForClientAttached(tmux, other);
+      await expect(page.locator("#mobux-mic-overlay")).toHaveCount(0);
+      await expectWaiting(page, true);
+
+      await go(SEED);
+      await expect(fault(page).locator(".mo-title")).toContainText(
+        "Your last recording was not sent",
+        { timeout: 15000 },
+      );
+      await expect(fault(page).locator(".mo-submit-audio")).toBeVisible();
+    } finally {
+      tmux(`kill-session -t ${other}`);
+    }
+  });
+
+  test("Discard while the audio file uploads wins from the upload", async ({
+    page,
+  }) => {
+    const UPLOAD_PATH = "/tmp/mobux-uploads/dictation-discarded.wav";
+    await failTranscribe(page);
+    let finishUpload;
+    const uploading = new Promise((started) => {
+      page.route(/\/api\/upload(\?|$)/, (route) => {
+        finishUpload = () =>
+          route
+            .fulfill({
+              status: 200,
+              contentType: "application/json",
+              body: JSON.stringify({ path: UPLOAD_PATH }),
+            })
+            .catch(() => {}); // already cancelled by the page
+        started();
+      });
+    });
+    const sent = recordFrames(page);
+    await openRecording(page);
+    await stopRecording(page);
+    await fault(page).locator(".mo-submit-audio").click();
+    await uploading;
+    await fault(page).locator(".mo-btn", { hasText: "Discard" }).click();
+    await expectWaiting(page, false);
+
+    await page.locator("#micBtn").click();
+    const recording = page.locator("#mobux-mic-overlay.recording");
+    await expect(recording).toBeVisible();
+    await finishUpload();
+    await page.waitForTimeout(500);
+    await expect(recording).toBeVisible();
+    expect(sent).not.toContain(UPLOAD_PATH);
+  });
+
+  test("a reconnecting terminal keeps the transcript and the uploaded file until they can be sent", async ({
+    page,
+  }) => {
+    const UPLOAD_PATH = "/tmp/mobux-uploads/dictation-reconnect.wav";
+    let answer = {
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ text: "mobux reconnect marker" }),
+    };
+    await page.route(/\/transcribe$/, (route) => route.fulfill(answer));
+    let uploads = 0;
+    await page.route(/\/api\/upload(\?|$)/, (route) => {
+      uploads++;
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ path: UPLOAD_PATH }),
+      });
+    });
+    await page.addInitScript(() => {
+      const real = Object.getOwnPropertyDescriptor(
+        WebSocket.prototype,
+        "readyState",
+      );
+      Object.defineProperty(WebSocket.prototype, "readyState", {
+        get() {
+          return window.__reconnecting
+            ? WebSocket.CONNECTING
+            : real.get.call(this);
+        },
+      });
+    });
+    const reconnecting = (on) =>
+      page.evaluate((v) => (window.__reconnecting = v), on);
+    const sent = recordFrames(page);
+    const overlay = page.locator("#mobux-mic-overlay");
+
+    await openRecording(page);
+    await reconnecting(true);
+    await overlay.locator(".mo-btn-primary").click();
+    await expect(overlay.locator(".mo-note")).toContainText("reconnecting", {
+      timeout: 10000,
+    });
+    await expectWaiting(page, true);
+    await reconnecting(false);
+    await overlay.locator(".mo-btn", { hasText: "Submit" }).click();
+    await expect(overlay).toHaveCount(0);
+    await expect.poll(() => sent).toContain("mobux reconnect marker");
+    await expectWaiting(page, false);
+
+    answer = { status: 500, body: "boom" };
+    await page.locator("#micBtn").click();
+    await stopRecording(page);
+    await expect(fault(page)).toBeVisible({ timeout: 10000 });
+    await reconnecting(true);
+    await fault(page).locator(".mo-submit-audio").click();
+    await expect(fault(page).locator(".mo-detail").first()).toContainText(
+      "reconnecting",
+    );
+    await expectWaiting(page, true);
+    await reconnecting(false);
+    await fault(page).locator(".mo-submit-audio").click();
+    await expect(overlay).toHaveCount(0);
+    await expect.poll(() => sent).toContain(UPLOAD_PATH);
+    expect(uploads, "the file must not be uploaded twice").toBe(1);
+    await expectWaiting(page, false);
+  });
+
+  test("a speech model that becomes ready does not cancel an audio upload", async ({
+    page,
+  }) => {
+    const UPLOAD_PATH = "/tmp/mobux-uploads/dictation-warmup.wav";
+    let transcribes = 0;
+    await page.route(/\/transcribe$/, (route) => {
+      transcribes++;
+      return route.fulfill({ status: 503, body: "model is loading" });
+    });
+    let finishUpload;
+    await page.route(/\/api\/upload(\?|$)/, (route) => {
+      finishUpload = () =>
+        route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ path: UPLOAD_PATH }),
+        });
+    });
+    const sent = recordFrames(page);
+    await openRecording(page);
+    let state = "warming";
+    await page.route(/\/api\/stt\/status$/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          kind: "local",
+          state,
+          reachable: state === "ready",
+        }),
+      }),
+    );
+    await stopRecording(page);
+    await expect(
+      fault(page).getByText("Downloading the speech model"),
+    ).toBeVisible({ timeout: 10000 });
+    await fault(page).locator(".mo-submit-audio").click();
+    state = "ready";
+    // The model is polled every 2 s.
+    await page.waitForTimeout(4500);
+    expect(transcribes).toBe(1);
+    await finishUpload();
+    await expect.poll(() => sent).toContain(UPLOAD_PATH);
+    await expectWaiting(page, false);
+  });
+
   // ── regression: no fault is ever silent — every kind gets a report link ──
   //
   // The mic button used to fail silently on a denied Android permission: the
@@ -4138,7 +4558,6 @@ test("ribbon bug-report button opens a prefilled GitHub issue with the diagnosti
 // rather than only in production. The SPA's asset URLs are relative too, so
 // these cases go all the way to a booted app under the mount.
 
-const http = require("http");
 const https = require("https");
 
 const PREFIX = "/user/host/8080";
